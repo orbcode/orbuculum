@@ -10,11 +10,27 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <errno.h>
+#include <time.h>
+#include <stdint.h>
 
 #include "generics.h"
 
 /* How long to wait for a connection before declaring failure */
 #define CONNECT_WAIT_TIME_MS (2000)
+
+/* Don't let a send to a closed peer raise SIGPIPE and kill the process. Linux has a
+ * per-call flag; macOS/BSD use the SO_NOSIGPIPE socket option set at creation instead. */
+#ifdef MSG_NOSIGNAL
+    #define NOSIGNAL_FLAG MSG_NOSIGNAL
+#else
+    #define NOSIGNAL_FLAG 0
+#endif
+
+/* The socket is blocking, and a blocking send() waits until the whole buffer is queued,
+ * which would bypass the timeout. MSG_DONTWAIT makes each call take only what fits, and
+ * the loop goes back to select() for the rest. */
+#define SEND_FLAGS ( MSG_DONTWAIT | NOSIGNAL_FLAG )
 
 struct PosixSocketStream
 {
@@ -68,6 +84,90 @@ static enum ReceiveResult _posixSocketStreamReceive( struct Stream *stream, void
 }
 
 // ====================================================================================================
+static uint64_t _nowMs( void )
+{
+    struct timespec ts;
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    return ( uint64_t )ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+// ====================================================================================================
+static enum TransmitResult _posixSocketStreamTransmit( struct Stream *stream, const void *buffer, size_t bufferSize,
+        struct timeval *timeout, size_t *transmitSize )
+{
+    struct PosixSocketStream *self = SELF( stream );
+    const char *p = buffer;
+    uint64_t deadline = 0;
+
+    /* The timeout covers the whole call, not each select() */
+    if ( timeout )
+    {
+        deadline = _nowMs() + ( uint64_t )timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
+    }
+
+    *transmitSize = 0;
+
+    while ( *transmitSize < bufferSize )
+    {
+        fd_set writeFd;
+        FD_ZERO( &writeFd );
+        FD_SET( self->socket, &writeFd );
+
+        struct timeval tv;
+        struct timeval *tvp = NULL;
+
+        if ( timeout )
+        {
+            uint64_t now = _nowMs();
+            uint64_t left = ( now < deadline ) ? deadline - now : 0;
+            tv.tv_sec = left / 1000;
+            tv.tv_usec = ( left % 1000 ) * 1000;
+            tvp = &tv;
+        }
+
+        int r = select( self->socket + 1, NULL, &writeFd, NULL, tvp );
+
+        if ( r < 0 )
+        {
+            if ( errno == EINTR )
+            {
+                return TRANSMIT_RESULT_TIMEOUT;
+            }
+
+            return TRANSMIT_RESULT_ERROR;
+        }
+
+        if ( r == 0 )
+        {
+            return TRANSMIT_RESULT_TIMEOUT;
+        }
+
+        ssize_t result = send( self->socket, p + *transmitSize, bufferSize - *transmitSize, SEND_FLAGS );
+
+        if ( result < 0 )
+        {
+            if ( errno == EAGAIN || errno == EWOULDBLOCK )
+            {
+                /* Buffer filled up since select(): wait for space again */
+                continue;
+            }
+
+            if ( errno == EINTR )
+            {
+                return TRANSMIT_RESULT_TIMEOUT;
+            }
+
+            // report connection broken as error
+            return TRANSMIT_RESULT_ERROR;
+        }
+
+        *transmitSize += result;
+    }
+
+    return TRANSMIT_RESULT_OK;
+}
+
+// ====================================================================================================
 static void _posixSocketStreamClose( struct Stream *stream )
 {
     struct PosixSocketStream *self = SELF( stream );
@@ -90,6 +190,9 @@ static int _posixSocketStreamCreate( const char *server, int port )
     }
 
     setsockopt( sockfd, SOL_SOCKET, SO_REUSEPORT, ( const void * )&flag, sizeof( flag ) );
+#ifdef SO_NOSIGPIPE
+    setsockopt( sockfd, SOL_SOCKET, SO_NOSIGPIPE, ( const void * )&flag, sizeof( flag ) );
+#endif
 
     if ( sockfd < 0 )
     {
@@ -172,6 +275,7 @@ struct Stream *streamCreateSocket( const char *server, int port )
     }
 
     stream->base.receive = _posixSocketStreamReceive;
+    stream->base.send = _posixSocketStreamTransmit;
     stream->base.close = _posixSocketStreamClose;
     stream->socket = _posixSocketStreamCreate( server, port );
 

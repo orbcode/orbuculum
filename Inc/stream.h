@@ -16,10 +16,19 @@ enum ReceiveResult
     RECEIVE_RESULT_ERROR,
 };
 
+enum TransmitResult
+{
+    TRANSMIT_RESULT_OK,
+    TRANSMIT_RESULT_TIMEOUT,
+    TRANSMIT_RESULT_ERROR,
+};
+
 struct Stream
 {
     enum ReceiveResult ( *receive )( struct Stream *stream, void *buffer, size_t bufferSize,
                                      struct timeval *timeout, size_t *receivedSize );
+    enum TransmitResult ( *send )( struct Stream *stream, const void *buffer, size_t bufferSize,
+                                   struct timeval *timeout, size_t *transmitSize );
     void ( *close )( struct Stream *stream );
 };
 

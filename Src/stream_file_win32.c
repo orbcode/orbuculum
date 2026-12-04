@@ -61,5 +61,7 @@ struct Stream *streamCreateFile( const char *file )
         return NULL;
     }
 
+    stream->base.base.send = NULL;   /* Files are opened read-only */
+
     return &stream->base.base;
 }

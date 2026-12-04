@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 #include <unistd.h>
 
 #include "generics.h"
@@ -27,6 +28,72 @@ struct Win32SocketStream
 // ====================================================================================================
 // ====================================================================================================
 
+
+// ====================================================================================================
+static enum TransmitResult _win32SocketStreamTransmit( struct Stream *stream, const void *buffer, size_t bufferSize,
+        struct timeval *timeout, size_t *transmitSize )
+
+{
+    SOCKET s = ( SOCKET )( intptr_t )SELF( stream )->base.source;
+    const char *p = buffer;
+    ULONGLONG deadline = 0;
+
+    if ( timeout )
+    {
+        deadline = GetTickCount64() + ( ULONGLONG )timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
+    }
+
+    *transmitSize = 0;
+
+    while ( *transmitSize < bufferSize )
+    {
+        fd_set writeFd;
+        FD_ZERO( &writeFd );
+        FD_SET( s, &writeFd );
+
+        struct timeval tv;
+        struct timeval *tvp = NULL;
+
+        if ( timeout )
+        {
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG left = ( now < deadline ) ? deadline - now : 0;
+            tv.tv_sec = ( long )( left / 1000 );
+            tv.tv_usec = ( long )( ( left % 1000 ) * 1000 );
+            tvp = &tv;
+        }
+
+        int r = select( 0, NULL, &writeFd, NULL, tvp );
+
+        if ( r == SOCKET_ERROR )
+        {
+            return TRANSMIT_RESULT_ERROR;
+        }
+
+        if ( r == 0 )
+        {
+            return TRANSMIT_RESULT_TIMEOUT;
+        }
+
+        size_t remaining = bufferSize - *transmitSize;
+        int result = send( s, p + *transmitSize, ( int )( remaining > INT_MAX ? INT_MAX : remaining ), 0 );
+
+        if ( result == SOCKET_ERROR )
+        {
+            if ( WSAGetLastError() == WSAEWOULDBLOCK )
+            {
+                /* Buffer filled up since select(): wait for space again */
+                continue;
+            }
+
+            return TRANSMIT_RESULT_ERROR;
+        }
+
+        *transmitSize += result;
+    }
+
+    return TRANSMIT_RESULT_OK;
+}
 
 // ====================================================================================================
 static void _win32SocketStreamClose( struct Stream *stream )
@@ -82,6 +149,11 @@ static HANDLE _win32SocketStreamCreate( const char *server, int port )
         return INVALID_HANDLE_VALUE;
     }
 
+    /* Non-blocking, so a send() to a peer that has stopped reading can't block past its
+     * timeout. Receive uses overlapped ReadFile, which non-blocking mode doesn't affect. */
+    u_long nonBlocking = 1;
+    ioctlsocket( sockfd, FIONBIO, &nonBlocking );
+
     return ( HANDLE )( intptr_t )sockfd;
 }
 
@@ -109,6 +181,7 @@ struct Stream *streamCreateSocket( const char *server, int port )
         return NULL;
     }
 
+    stream->base.base.send = _win32SocketStreamTransmit;
     stream->base.base.close = _win32SocketStreamClose;
 
     return &stream->base.base;
