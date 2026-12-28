@@ -104,7 +104,7 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
     genericsFPrintf( stderr, "    -o, --output-file:  <filename> to be used for dump file (defaults to %s)" EOL, options.outfile );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise ITM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream> Which Orbflow tag to use (normally 1)" EOL );
     genericsFPrintf( stderr, "    -v, --verbose:      <level> Verbose mode 0(errors)..3(debug)" EOL );
@@ -260,10 +260,11 @@ bool _processOptions( int argc, char *argv[] )
                 return false;
         }
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ITM, not OFLOW */
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
     if ( serverExplicit && !protExplicit )
     {
-        options.protocol = PROT_ITM;
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
+        return false;
     }
 
     if ( ( options.protocol == PROT_ITM ) && !portExplicit )

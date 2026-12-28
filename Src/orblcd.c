@@ -433,7 +433,7 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -f, --input-file:   <filename> Take input from specified file" EOL );
     genericsFPrintf( stderr, "    -h, --help:         This help" EOL );
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise ITM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -S, --sbcolour:     <Colour> to be used for single bit renders, ignored for other bit depths" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream> Which OFLOW tag to use (normally 1)" EOL );
@@ -618,10 +618,11 @@ bool _processOptions( int argc, char *argv[], struct RunTime *r )
     /* ... and dump the config if we're being verbose */
     _printVersion();
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ITM, not OFLOW */
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
     if ( serverExplicit && !protExplicit )
     {
-        r->options->protocol = PROT_ITM;
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
+        return false;
     }
 
     if ( ( r->options->protocol == PROT_ITM ) && !portExplicit )

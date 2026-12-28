@@ -934,7 +934,7 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
     genericsFPrintf( stderr, "    -o, --output-file:  <filename> to be used for output live file" EOL );
     genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise ITM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -P, --pace:         <microseconds> delay in block of data transmission to clients" EOL );
     genericsFPrintf( stderr, "    -r, --routines:     <routines> to record in live file (default %d routines)" EOL, options.maxRoutines );
     genericsFPrintf( stderr, "    -R, --report-files: Report filenames as part of function discriminator" EOL );
@@ -1182,10 +1182,10 @@ errcode _processOptions( int argc, char *argv[] )
                 // ------------------------------------
         }
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ITM, not OFLOW */
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
     if ( serverExplicit && !protExplicit )
     {
-        genericsReport( V_ERROR, "Protocol must be explicit when server is explicit" EOL );
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
         return ERR;
     }
 
