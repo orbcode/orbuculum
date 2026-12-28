@@ -7,6 +7,7 @@
  */
 
 #include <stdarg.h>
+#include <inttypes.h>
 #include <fcntl.h>
 #include <ctype.h>
 #include <sys/types.h>
@@ -28,6 +29,7 @@
 #include "sio.h"
 #include "stream.h"
 
+#define MAX_EXCEPTION_RUN   (65536)          /* Furthest (in bytes) we will run linearly to reach an exception point */
 #define REMOTE_SERVER       "localhost"
 
 enum Prot { PROT_OFLOW, PROT_ETM, PROT_UNKNOWN };
@@ -36,6 +38,7 @@ const char *protString[] = {"OFLOW", "ETM", NULL};
 #define SCRATCH_STRING_LEN  (65535)     /* Max length for a string under construction */
 //#define DUMP_BLOCK
 #define DEFAULT_PM_BUFLEN_K (32)        /* Default size of the Postmortem buffer */
+#define OP_BLOCK_LINES      (4096)      /* Number of lines that the output buffer is extended by at a time */
 #define MAX_TAGS            (10)        /* How many tags we will allow */
 
 #define INTERVAL_TIME_MS    (1000)      /* Intervaltime between acculumator resets */
@@ -47,6 +50,7 @@ struct Options
 {
     /* Source information */
     char *file;                         /* File host connection */
+    char *reportFile;                   /* Non-interactive mode; file to write the report to */
     bool fileTerminate;                 /* Terminate when file read isn't successful */
     char *deleteMaterial;               /* Material to delete off front end of filenames */
     bool demangle;                      /* Indicator that C++ should be demangled */
@@ -65,6 +69,8 @@ struct Options
     char *openFileCL;                   /* Command line for opening refernced file */
 
     bool withDebugText;                 /* Include debug text (hidden in) output...screws line numbering a bit */
+    bool wfxIsBranch;                   /* WFI and WFE are traced as if they were branches (ETMv4 TRCIDR2.WFXMODE) */
+    uint32_t specDepth;                 /* Maximum speculation depth of the trace source (ETMv4 TRCIDR8.MAXSPEC) */
 } _options =
 {
     .port      = OFCLIENT_SERVER_PORT,
@@ -93,6 +99,23 @@ struct opConstruct
 
 /* Maximum depth of call stack, defined Section 5.3 or ARM IHI0064H.a ID120820 */
 #define MAX_CALL_STACK (15)
+
+/* What it takes to take back the most recently reported instruction. ETMv3 reports an instruction and then, */
+/* in the exception that follows, may say that it was cancelled and did not happen (IHI0014Q 7.5.2, 7.6.1). */
+/* Return address given for an exception entered straight from the end of another one */
+#define EXC_TAILCHAINED (0xfffffffeU)
+
+struct opUndo
+{
+    bool valid;                          /* There is an instruction that can be taken back */
+    int32_t firstLine;                   /* The lines of output that it made */
+    int32_t endLine;
+    int32_t exitLine;                    /* Line of an exception return reported since, or -1 */
+    struct opConstruct op;               /* How things were before it */
+    symbolMemaddr callStack[MAX_CALL_STACK];
+    int stackDepth;
+    bool stackDelPending;
+};
 
 struct RunTime
 {
@@ -130,6 +153,8 @@ struct RunTime
     struct dataBlock rawBlock;          /* Datablock received from distribution */
 
     struct opConstruct op;              /* The mechanical elements for creating the output buffer */
+    struct opUndo undo;                 /* ...and for taking the last instruction back out of it */
+    bool exitNoAddr;                    /* ETMv3: There has been a return from exception, and no address since */
 
     struct Options *options;            /* Our runtime configuration */
 
@@ -138,6 +163,7 @@ struct RunTime
     symbolMemaddr callStack[MAX_CALL_STACK]; /* Stack of calls */
     unsigned int stackDepth;            /* Maximum stack depth */
     bool stackDelPending;               /* Possibility to remove an entry from the stack, if address not given */
+    bool flowLostReported;              /* Atoms are being dropped for want of an address, and that has been said */
 } _r;
 
 /* For opening the editor (Shift-Right-Arrow) the following command lines work for a few editors;
@@ -178,8 +204,9 @@ static void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -f, --input-file:   <filename>: Take input from specified file" EOL );
     genericsFPrintf( stderr, "    -h, --help:         This help" EOL );
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
+    genericsFPrintf( stderr, "    -o, --output-file:  <filename> Non-interactive; decode the file given with -f, write report to <filename> and exit" EOL );
     genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise ETM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ETM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -P, --trace-proto:  { " );
 
     for ( int i = TRACE_PROT_LIST_START; i < TRACE_PROT_NUM; i++ )
@@ -189,9 +216,11 @@ static void _printHelp( const char *const progName )
 
     genericsFPrintf( stderr, "} trace protocol to use, default is %s" EOL, TRACEDecodeGetProtocolName( TRACE_PROT_LIST_START ) );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
+    genericsFPrintf( stderr, "    -S, --spec-depth:   <n> Maximum speculation depth of an ETMv4 source (TRCIDR8), default 0. Needed if it cancels trace" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream>: Which OFLOW tag to use (normally 2)" EOL );
     genericsFPrintf( stderr, "    -v, --verbose:      <level> Verbose mode 0(errors)..3(debug)" EOL );
     genericsFPrintf( stderr, "    -V, --version:      Print version and exit" EOL );
+    genericsFPrintf( stderr, "    -W, --wfx-branch:   WFI and WFE are traced as branches (ETMv4 sources with TRCIDR2.WFXMODE set)" EOL );
     genericsFPrintf( stderr, EOL "(Legacy protocol will connect one port higher than that set in -s)" EOL );
     genericsFPrintf( stderr,     "(This will automatically select the second output stream from orbuculum.)" EOL );
     genericsFPrintf( stderr, EOL "Environment Variables;" EOL );
@@ -209,7 +238,7 @@ static struct option _longOptions[] =
     {"alt-addr-enc", no_argument, NULL, 'A'},
     {"buffer-len", required_argument, NULL, 'b'},
     {"editor-cmd", required_argument, NULL, 'C'},
-    {"no-demangle", required_argument, NULL, 'D'},
+    {"no-demangle", no_argument, NULL, 'D'},
     {"del-prefix", required_argument, NULL, 'd'},
     {"elf-file", required_argument, NULL, 'e'},
     {"eof", no_argument, NULL, 'E'},
@@ -217,13 +246,16 @@ static struct option _longOptions[] =
     {"help", no_argument, NULL, 'h'},
     {"no-colour", no_argument, NULL, 'M'},
     {"no-color", no_argument, NULL, 'M'},
+    {"output-file", required_argument, NULL, 'o'},
     {"objdump-opts", required_argument, NULL, 'O'},
     {"trace-proto", required_argument, NULL, 'P'},
     {"protocol", required_argument, NULL, 'p'},
     {"server", required_argument, NULL, 's'},
+    {"spec-depth", required_argument, NULL, 'S'},
     {"tag", required_argument, NULL, 't'},
     {"verbose", required_argument, NULL, 'v'},
     {"version", no_argument, NULL, 'V'},
+    {"wfx-branch", no_argument, NULL, 'W'},
     {NULL, no_argument, NULL, 0}
 };
 // ====================================================================================================
@@ -234,7 +266,7 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     bool protExplicit = false;
     bool serverExplicit = false;
 
-    while ( ( c = getopt_long ( argc, argv, "Ab:C:Dd:Ee:f:hVMO:p:P:s:t:v:w", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "Ab:C:Dd:Ee:f:hVMo:O:p:P:s:S:t:v:wW", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
@@ -297,6 +329,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 break;
 
             // ------------------------------------
+            case 'o':
+                r->options->reportFile = optarg;
+                break;
+
+            // ------------------------------------
             case 'O':
                 r->options->odoptions = optarg;
                 break;
@@ -333,6 +370,12 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                     return false;
                 }
 
+                break;
+
+            // ------------------------------------
+
+            case 'S':
+                r->options->specDepth = ( uint32_t )strtoul( optarg, NULL, 0 );
                 break;
 
             // ------------------------------------
@@ -382,6 +425,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
 
             // ------------------------------------
 
+            case 'W':
+                r->options->wfxIsBranch = true;
+                break;
+
+            // ------------------------------------
             case 'w':
                 r->options->withDebugText = true;
                 break;
@@ -407,11 +455,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 // ------------------------------------
         }
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ETM, not OFLOW */
-    if ( serverExplicit && !protExplicit && r->options->port != OFCLIENT_SERVER_PORT )
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
+    if ( serverExplicit && !protExplicit )
     {
-        r->options->commProt = PROT_ETM;
-        genericsReport( V_INFO, "(Auto-set ETM3.5 for TCP::%s:%d, override by setting protocol explicitly)" EOL, r->options->server, r->options->port );
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
+        return false;
     }
 
     /* ... and dump the config if we're being verbose */
@@ -450,6 +498,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     if ( !r->options->elffile )
     {
         genericsExit( V_ERROR, "Elf File not specified" EOL );
+    }
+
+    if ( ( r->options->reportFile ) && ( !r->options->file ) )
+    {
+        genericsExit( V_ERROR, "Report output is only available when input is from a file" EOL );
     }
 
     if ( !r->options->buflen )
@@ -588,7 +641,10 @@ static void _flushBuffer( struct RunTime *r )
 
 {
     /* Tell the UI there's nothing more to show */
-    SIOsetOutputBuffer( r->sio, 0, 0, NULL, false );
+    if ( r->sio )
+    {
+        SIOsetOutputBuffer( r->sio, 0, 0, NULL, false );
+    }
 
     /* Remove all of the recorded lines */
     while ( r->numLines-- )
@@ -609,6 +665,32 @@ static void _flushBuffer( struct RunTime *r )
     r->op.currentFileindex = NO_FILE;
     r->op.currentFunctionptr = NULL;
     r->op.workingAddr = NO_DESTADDRESS;
+    r->undo.valid = false;
+}
+// ====================================================================================================
+static void _removeOPLines( struct RunTime *r, int32_t first, int32_t end )
+
+/* Take lines [first, end) back out of the output buffer */
+
+{
+    if ( ( first < 0 ) || ( end > r->numLines ) || ( first >= end ) )
+    {
+        return;
+    }
+
+    for ( int32_t l = first; l < end; l++ )
+    {
+        if ( !r->opText[l].isRef )
+        {
+            free( r->opText[l].buffer );
+        }
+    }
+
+    memmove( &r->opText[first], &r->opText[end], sizeof( struct sioline ) * ( r->numLines - end ) );
+
+    /* The buffer is left the size that it is. It is extended whenever a line is added to a whole number of blocks, */
+    /* so there is always room for the number of lines that there are, and one more unless that is a whole number.  */
+    r->numLines -= ( end - first );
 }
 // ====================================================================================================
 // Strdup leak is deliberately ignored. That is the central purpose of this code. It's cleaned
@@ -618,6 +700,19 @@ static void _flushBuffer( struct RunTime *r )
     #pragma GCC diagnostic ignored "-Wanalyzer-malloc-leak"
 #endif
 
+static void _growOPBuffer( struct RunTime *r )
+
+/* Make sure that there is room for one more line in the output buffer. It is extended a block of lines at a time; */
+/* doing it for every line means moving the whole of it for every line, if the allocator is so minded.             */
+
+{
+    if ( ( r->numLines % OP_BLOCK_LINES ) == 0 )
+    {
+        r->opText = ( struct sioline * )realloc( r->opText, ( sizeof( struct sioline ) ) * ( r->numLines + OP_BLOCK_LINES ) );
+        assert( r->opText );
+    }
+}
+// ====================================================================================================
 static void _appendToOPBuffer( struct RunTime *r, void *dat, int32_t lineno, enum LineType lt, const char *fmt, ... )
 
 /* Add line to output buffer, in a printf stylee */
@@ -636,7 +731,7 @@ static void _appendToOPBuffer( struct RunTime *r, void *dat, int32_t lineno, enu
 
     *p = 0;
 
-    r->opText = ( struct sioline * )realloc( r->opText, ( sizeof( struct sioline ) ) * ( r->numLines + 1 ) );
+    _growOPBuffer( r );
     r->opText[r->numLines].buffer = strdup( construct );
     r->opText[r->numLines].lt     = lt;
     r->opText[r->numLines].line   = lineno;
@@ -652,7 +747,7 @@ static void _appendRefToOPBuffer( struct RunTime *r, void *dat, int32_t lineno, 
 /* Add line to output buffer, as a reference (which don't be free'd later) */
 
 {
-    r->opText = ( struct sioline * )realloc( r->opText, ( sizeof( struct sioline ) ) * ( r->numLines + 1 ) );
+    _growOPBuffer( r );
 
     /* This line removes the 'const', but we know to not mess with this line */
     r->opText[r->numLines].buffer = ( char * )ref;
@@ -683,20 +778,15 @@ static void _traceReport( enum verbLevel l, const char *fmt, ... )
 static void _addRetToStack( struct RunTime *r, symbolMemaddr p )
 
 {
-    if ( r->stackDepth == MAX_CALL_STACK - 1 )
+    if ( r->stackDepth == MAX_CALL_STACK )
     {
-        /* Stack is full, so make room for a new entry */
+        /* Stack is full, so discard the oldest entry to make room for a new one */
         memmove( &r->callStack[0], &r->callStack[1], sizeof( symbolMemaddr ) * ( MAX_CALL_STACK - 1 ) );
+        r->stackDepth--;
     }
 
-    r->callStack[r->stackDepth] = p;
-    _traceReport( V_DEBUG, "Pushed %08x to return stack", r->callStack[r->stackDepth] );
-
-    if ( r->stackDepth < MAX_CALL_STACK - 1 )
-    {
-        /* We aren't at max depth, so go ahead and remove this entry */
-        r->stackDepth++;
-    }
+    r->callStack[r->stackDepth++] = p;
+    _traceReport( V_DEBUG, "Pushed %08x to return stack", p );
 }
 // ====================================================================================================
 static void _reportNonflowEvents( struct RunTime *r )
@@ -706,20 +796,93 @@ static void _reportNonflowEvents( struct RunTime *r )
 
     if ( TRACEStateChanged( &r->i, EV_CH_TRACESTART ) )
     {
-        if ( !r->traceRunning )
+        /* For ETM every one of these is a discontinuity; whatever was happening before it, trace has been off since */
+        if ( ( !r->traceRunning ) || ( r->i.protocol != TRACE_PROT_MTB ) )
         {
             _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== TRACE START EVENT ==========" );
             r->traceRunning = true;
+
+            if ( r->i.protocol != TRACE_PROT_MTB )
+            {
+                /* Nothing is known about where we are until the address that follows arrives */
+                r->op.workingAddr = NO_DESTADDRESS;
+                r->stackDelPending = false;
+                r->undo.valid = false;
+            }
         }
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_SPECULATIVE ) )
+    {
+        _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Speculative from here on, never confirmed by the trace source ==========" );
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_SPECLOST ) )
+    {
+        _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                              "========== Trace source cancelled flow from before the trace began, flow not known until next address ==========" );
+        r->op.workingAddr = NO_DESTADDRESS;
+        r->stackDepth = 0;
+        r->stackDelPending = false;
+    }
+
+    if ( r->i.protocol == TRACE_PROT_ETM4 )
+    {
+        /* These only get this far if speculation is not being resolved, or if there is more of it than we were told about */
+        if ( TRACEStateChanged( &r->i, EV_CH_CANCELLED ) && cpu->cancelCount )
+        {
+            _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                               "========== Trace source cancelled %" PRIu32 " element%s already reported, flow above is not what happened (see --spec-depth) ==========",
+                               cpu->cancelCount, ( cpu->cancelCount == 1 ) ? "" : "s" );
+        }
+
+        if ( TRACEStateChanged( &r->i, EV_CH_MISPREDICT ) )
+        {
+            _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                                  "========== Trace source reversed a branch already reported, flow above is not what happened (see --spec-depth) ==========" );
+            TRACEStateChanged( &r->i, EV_CH_CONDITIONAL );
+        }
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_OVERFLOW ) || TRACEStateChanged( &r->i, EV_CH_DISCARD ) )
+    {
+        /* Trace was lost at source. Where we thought we were, and how we got there, no longer means anything, */
+        /* so forget it all and wait for the trace to tell us where it has restarted from.                     */
+        TRACEStateChanged( &r->i, EV_CH_OVERFLOW );
+        TRACEStateChanged( &r->i, EV_CH_TRACESTOP );
+        TRACEStateChanged( &r->i, EV_CH_CONDITIONAL );
+
+        /* For ETMv3 the overflow is known of from the I-sync that restarts the trace, and anything that comes with */
+        /* that is from after it.                                                                                   */
+        if ( TRACEStateChanged( &r->i, EV_CH_DISCARD ) || ( r->i.protocol != TRACE_PROT_ETM35 ) )
+        {
+            TRACEStateChanged( &r->i, EV_CH_ENATOMS );
+        }
+
+        r->undo.valid = false;
+        _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Trace Overflow, flow information lost ==========" );
+        r->op.workingAddr = NO_DESTADDRESS;
+        r->stackDepth = 0;
+        r->stackDelPending = false;
     }
 
     if ( TRACEStateChanged( &r->i, EV_CH_VMID ) )
     {
-        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "*** VMID Set to %d", cpu->vmid );
+        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "*** VMID Set to %" PRIu32, cpu->vmid );
     }
 
     if ( TRACEStateChanged( &r->i, EV_CH_EX_EXIT ) )
     {
+        r->undo.exitLine = r->numLines;
+
+        /* Where this goes to is not something that can be worked out, and the trace may not get to say (tail chaining) */
+        if ( r->i.protocol == TRACE_PROT_ETM35 )
+        {
+            r->op.workingAddr = NO_DESTADDRESS;
+            r->stackDelPending = false;
+            r->exitNoAddr = true;
+        }
+
         _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Exit ==========" );
     }
 
@@ -729,7 +892,7 @@ static void _reportNonflowEvents( struct RunTime *r )
         {
             if ( cpu->ts != COUNT_UNKNOWN )
             {
-                _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "*** Timestamp %ld", cpu->ts );
+                _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "*** Timestamp %" PRIu64, cpu->ts );
             }
             else
             {
@@ -755,19 +918,29 @@ static void _reportNonflowEvents( struct RunTime *r )
 
     if ( TRACEStateChanged( &r->i, EV_CH_CYCLECOUNT ) )
     {
-        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Cycle Count %d)", cpu->cycleCount );
+        if ( cpu->cycleCount != COUNT_UNKNOWN )
+        {
+            _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Cycle Count %" PRIu64 ")", cpu->cycleCount );
+        }
+        else
+        {
+            _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Cycle Count unknown)" );
+        }
     }
 
-    if ( TRACEStateChanged( &r->i, EV_CH_VMID ) )
+    if ( TRACEStateChanged( &r->i, EV_CH_CONDITIONAL ) )
     {
-        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(VMID is now %d)", cpu->vmid );
+        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                           "(Conditional C:%" PRIu32 " R:%" PRIu32 "%s result=%" PRIx32 ")",
+                           cpu->condCCount, cpu->condRCount,
+                           cpu->condFlush ? " F" : "", cpu->condResult );
     }
 
     if ( TRACEStateChanged( &r->i, EV_CH_CONTEXTID ) )
     {
         if ( r->context != cpu->contextID )
         {
-            _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Context ID is now %d)", cpu->contextID );
+            _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Context ID is now %" PRIu32 ")", cpu->contextID );
             r->context = cpu->contextID;
         }
     }
@@ -799,127 +972,46 @@ static void _reportNonflowEvents( struct RunTime *r )
 }
 
 // ====================================================================================================
-static void _traceCB( void *d )
+static void _runInstructions( struct RunTime *r, uint64_t incAddr, uint64_t disposition, bool linearRun, bool runToAddr, uint32_t targetAddr )
 
-/* Callback function for when valid TRACE decode is detected */
+/* Walk the program flow from the working address, adding source and assembly to the output buffer. Three modes; */
+/*   * Atoms     : (!linearRun && !runToAddr) consume incAddr atoms according to disposition                      */
+/*   * linearRun : (MTB) Execute everything up to and including targetAddr                                       */
+/*   * runToAddr : (ETM4) Execute non-flow instructions up to, but not including, targetAddr                      */
 
 {
-    struct RunTime *r = ( struct RunTime * )d;
-    struct TRACECPUState *cpu = TRACECPUState( &r->i );
-    uint32_t incAddr = 0;
-    uint32_t disposition;
-    uint32_t targetAddr = 0; /* Just to avoid unitialised variable warning */
-    bool linearRun = false;
     enum instructionClass ic;
     symbolMemaddr newaddr;
 
-    /* 1: Report anything that doesn't affect the flow */
-    /* =============================================== */
-    _reportNonflowEvents( r );
-
-    /* 2: Deal with exception entry */
-    /* ============================ */
-    if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
+    while ( ( incAddr && !linearRun && !runToAddr ) ||
+            ( ( r->op.workingAddr <= targetAddr ) && linearRun ) ||
+            ( ( r->op.workingAddr < targetAddr ) && runToAddr ) )
     {
-        switch ( r->options->traceProt )
-        {
-            case TRACE_PROT_ETM35:
-                _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry%s (%d (%s) at 0x%08x) ==========",
-                                   TRACEStateChanged( &r->i, EV_CH_CANCELLED ) ? ", Last Instruction Cancelled" : "", cpu->exception, TRACEExceptionName( cpu->exception ), cpu->addr );
-                break;
-
-            case TRACE_PROT_MTB:
-                _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry ==========" );
-                break;
-
-
-            case TRACE_PROT_ETM4:
-
-                /* For the ETM4 case we get a new address with the exception indication. This address is the preferred _return_ address, */
-                /* there will be a further address packet, which is the jump destination, along shortly. Note that _this_ address        */
-                /* change indication will be consumed here, and won't hit the test below (which is correct behaviour.                    */
-                if ( !TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
-                {
-                    _traceReport( V_DEBUG, "Exception occured without return address specification" );
-                }
-                else
-                {
-                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to %08x ) ==========",
-                                       cpu->exception, TRACEExceptionName( cpu->exception ), r->op.workingAddr, cpu->addr );
-                    _addRetToStack( r, cpu->addr );
-                }
-
-                break;
-
-            default:
-                _traceReport( V_DEBUG, "Unrecognised trace protocol in exception handler" );
-                break;
-        }
-    }
-
-
-    /* 3: Collect flow affecting changes introduced by this event */
-    /* ========================================================== */
-    if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
-    {
-        /* Make debug report if calculated and reported addresses differ. This is most useful for testing when exhaustive  */
-        /* address reporting is switched on. It will give 'false positives' for uncalculable instructions (e.g. bx lr) but */
-        /* it's a decent safety net to be sure the jump decoder is working correctly.                                      */
-
-        if ( r->options->traceProt != TRACE_PROT_MTB )
-        {
-            _traceReport( V_DEBUG, "%sCommanded CPU Address change (Was:0x%08x Commanded:0x%08x)" EOL,
-                          ( r->op.workingAddr == cpu->addr ) ? "" : "***INCONSISTENT*** ", r->op.workingAddr, cpu->addr );
-        }
-
-        /* Return Stack: If we had a stack deletion pending because of a candidate match, it wasn't, so abort */
+        /* Return Stack: Getting here with a candidate return address still in play means that flow has carried on from  */
+        /* it with no address being given, so it was good. It has to go before anything else is pushed on top of it. */
         if ( r->stackDelPending )
         {
-            _traceReport( V_DEBUG, "Stack delete aborted" );
+            if ( r->stackDepth )
+            {
+                r->stackDepth--;
+            }
+
+            r->stackDelPending = false;
+            _traceReport( V_DEBUG, "Stack delete committed" );
         }
 
-        r->stackDelPending = false;
-        /* Whatever the state was, this is an explicit setting of an address, so we need to respect it */
-        r->op.workingAddr = cpu->addr;
-    }
-    else
-    {
-        /* Return Stack: If we had a stack deletion pending because of a candidate match, the match was good, so commit */
-        if ( ( r->stackDelPending == true ) && ( r->stackDepth ) )
+        if ( r->i.protocol == TRACE_PROT_ETM35 )
         {
-            r->stackDepth--;
-            _traceReport( V_DEBUG, "Stack delete comitted" );
+            /* This one might yet be taken back, so keep what that would need */
+            r->undo.valid = true;
+            r->undo.firstLine = r->numLines;
+            r->undo.exitLine = -1;
+            r->undo.op = r->op;
+            r->undo.stackDepth = r->stackDepth;
+            r->undo.stackDelPending = r->stackDelPending;
+            memcpy( r->undo.callStack, r->callStack, sizeof( r->callStack ) );
         }
 
-        r->stackDelPending = false;
-    }
-
-    if ( TRACEStateChanged( &r->i, EV_CH_LINEAR ) )
-    {
-        /* MTB-Specific mechanism: Execute instructions from the marked starting location to the indicated finishing one */
-        /* Disposition is all 1's because every instruction is executed.                                                 */
-        r->op.workingAddr = cpu->addr;
-        targetAddr        = cpu->toAddr;
-        linearRun         = true;
-        disposition       = 0xffffffff;
-        _traceReport( V_DEBUG, "Linear run 0x%08x to 0x%08x" EOL, cpu->addr, cpu->toAddr );
-    }
-
-    if ( TRACEStateChanged( &r->i, EV_CH_ENATOMS ) )
-    {
-        /* Atoms represent instruction steps...some of which will have been executed, some stepped over. The number of steps is the   */
-        /* total of the eatoms (executed) and natoms (not executed) and the disposition bitfield shows if each individual instruction */
-        /* was executed or not. For ETM3 each 'run' of instructions is a single instruction with the disposition bit telling you if   */
-        /* it was executed or not. For ETM4 each 'run' of instructions is from the current address to the next possible change of     */
-        /* program flow (and which point the disposition bit tells you if that jump was taken or not).                                */
-        incAddr = cpu->eatoms + cpu->natoms;
-        disposition = cpu->disposition;
-    }
-
-    /* 4: Execute the flow instructions */
-    /* ================================ */
-    while ( ( incAddr && !linearRun ) || ( ( r->op.workingAddr <= targetAddr ) && linearRun ) )
-    {
         /* Firstly, lets get the source code line...*/
         struct symbolLineStore *l = symbolLineAt( r->s, r->op.workingAddr );
 
@@ -961,6 +1053,13 @@ static void _traceCB( void *d )
         /* Now output the matching assembly, and location updates */
         char *a = symbolDisassembleLine( r->s, &ic, r->op.workingAddr, &newaddr );
 
+        if ( runToAddr && ( ( !a ) || ( ic & LE_IC_JUMP ) ) )
+        {
+            /* A run up to an exception point can only cover non-flow instructions, anything else is an inconsistency */
+            _traceReport( V_DEBUG, "Run to 0x%08x abandoned at 0x%08x", targetAddr, r->op.workingAddr );
+            break;
+        }
+
         if ( a )
         {
             /* Calculate if this instruction was executed. This is slightly hairy depending on which protocol we're using;         */
@@ -987,25 +1086,22 @@ static void _traceCB( void *d )
             {
                 if ( r->i.protocol == TRACE_PROT_ETM4 )
                 {
-                    _traceReport( V_DEBUG, "Consumed, %sexecuted (%d left)", insExecuted ? "" : "not ", incAddr - 1 );
+                    _traceReport( V_DEBUG, "Consumed, %sexecuted (%" PRIu64 " left)",
+                                  insExecuted ? "" : "not ", incAddr - 1 );
                 }
 
                 disposition >>= 1;
                 incAddr--;
             }
 
-            if ( ic & LE_IC_CALL )
+            if ( ( ic & LE_IC_CALL ) && insExecuted )
             {
-                if ( insExecuted )
-                {
-                    /* Push the instruction after this if it's a subroutine or ISR */
-                    _traceReport( V_DEBUG, "Call to %08x", newaddr );
-                    _addRetToStack( r, r->op.workingAddr + ( ( ic & LE_IC_4BYTE ) ? 4 : 2 ) );
-                }
-
-                r->op.workingAddr = insExecuted ? newaddr : r->op.workingAddr + ( ( ic & LE_IC_4BYTE ) ? 4 : 2 );
+                /* Push the instruction after this if it is a subroutine */
+                _traceReport( V_DEBUG, "Call to %08x", newaddr );
+                _addRetToStack( r, r->op.workingAddr + ( ( ic & LE_IC_4BYTE ) ? 4 : 2 ) );
             }
-            else if ( ic & LE_IC_JUMP )
+
+            if ( ic & LE_IC_JUMP )
             {
                 _traceReport( V_DEBUG, "%sTAKEN JUMP", insExecuted ? "" : "NOT " );
 
@@ -1020,8 +1116,15 @@ static void _traceCB( void *d )
                     }
                     else
                     {
+                        /* If there is already a candidate in play then flow continued without an address being given */
+                        /* for it, so it was good and can be committed before we go looking for another.              */
+                        if ( ( r->stackDelPending ) && ( r->stackDepth ) )
+                        {
+                            r->stackDepth--;
+                        }
+
                         /* We didn't get the address, so need to park the call stack address if we've got one. Either we won't      */
-                        /* get an address (in which case this one was correct), or we wont (in which case, don't unstack this one). */
+                        /* get an address (in which case this one was correct), or we will (in which case, do not unstack this one). */
                         if ( r->stackDepth )
                         {
                             r->op.workingAddr = r->callStack[r->stackDepth - 1];
@@ -1029,6 +1132,12 @@ static void _traceCB( void *d )
                         }
                         else
                         {
+                            /* Nowhere to go until the trace tells us */
+                            if ( r->i.protocol != TRACE_PROT_MTB )
+                            {
+                                r->op.workingAddr = NO_DESTADDRESS;
+                            }
+
                             _traceReport( V_DEBUG, "Return with no stacked candidate" );
                         }
 
@@ -1050,11 +1159,327 @@ static void _traceCB( void *d )
         else
         {
             _appendToOPBuffer( r, l, r->op.currentLine, LT_ASSEMBLY, "%8x:\tASSEMBLY NOT FOUND" EOL, r->op.workingAddr );
+
+            if ( r->i.protocol != TRACE_PROT_MTB )
+            {
+                /* Execution has gone somewhere that we have no code for. Atoms cannot be followed without knowing what the   */
+                /* instructions are, and neither can calls and returns be seen, so there is nothing to be done except wait   */
+                /* for the trace to give an address that is known again. The trace source carries on using its return stack */
+                /* throughout, so what we have of it has to go too; anything pushed from here on will still be good.        */
+                _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== No code at this address, flow not known until next address ==========" );
+                r->op.workingAddr = NO_DESTADDRESS;
+                r->stackDepth = 0;
+                r->stackDelPending = false;
+                r->flowLostReported = true;
+
+                /* This is still something that the trace source might take back; a fetch that faults is traced, */
+                /* and then cancelled by the exception that it causes.                                           */
+                r->undo.endLine = r->numLines;
+                break;
+            }
+
             r->op.workingAddr += 2;
             disposition >>= 1;
             incAddr--;
         }
+
+        r->undo.endLine = r->numLines;
     }
+}
+// ====================================================================================================
+static void _cancelLast( struct RunTime *r )
+
+/* ETMv3: The trace source has said that the most recently traced thing did not happen (IHI0014Q 7.5.2). */
+
+{
+    if ( !r->undo.valid )
+    {
+        /* Nothing has been reported since trace started that this could be about */
+        _traceReport( V_DEBUG, "Cancel with nothing to cancel" );
+        return;
+    }
+
+    if ( r->undo.exitLine >= 0 )
+    {
+        /* There has been a return from exception since the instruction. For an ARMv7-M processor it is the return */
+        /* that is cancelled and the instruction that caused it stands (7.6.1). Where that leaves execution is not  */
+        /* known; the exception that is doing this will return to wherever the cancelled return was going.         */
+        _removeOPLines( r, r->undo.exitLine, r->undo.exitLine + 1 );
+        r->undo.exitLine = -1;
+
+        /* What is traced here is always an ARMv7-M processor, as is assumed for ETMv4 too */
+        _traceReport( V_DEBUG, "Exception return cancelled" );
+        return;
+    }
+
+    _traceReport( V_DEBUG, "Instruction at 0x%08x cancelled", r->undo.op.workingAddr );
+    _removeOPLines( r, r->undo.firstLine, r->undo.endLine );
+    r->op = r->undo.op;
+    r->stackDepth = r->undo.stackDepth;
+    r->stackDelPending = r->undo.stackDelPending;
+    memcpy( r->callStack, r->undo.callStack, sizeof( r->callStack ) );
+    r->flowLostReported = false;
+    r->undo.valid = false;
+}
+
+// ====================================================================================================
+static void _traceCB( void *d )
+
+/* Callback function for when valid TRACE decode is detected */
+
+{
+    struct RunTime *r = ( struct RunTime * )d;
+    struct TRACECPUState *cpu = TRACECPUState( &r->i );
+    uint64_t incAddr = 0;
+    uint64_t disposition;
+    uint32_t targetAddr = 0; /* MTB linear runs are 32-bit. */
+    bool linearRun = false;
+    bool qEvent = TRACEStateChanged( &r->i, EV_CH_Q );
+    bool exReturn = TRACEStateChanged( &r->i, EV_CH_EXRETURN );
+
+    /* 1: Report anything that does not affect the flow */
+    /* =============================================== */
+    _reportNonflowEvents( r );
+
+    /* The symbolizer and disassembler currently accept 32-bit addresses only.
+     * Do not silently truncate a 64-bit ETMv4 address into that interface. */
+    if ( cpu->addr != ADDRESS_UNKNOWN && cpu->addr > UINT32_MAX &&
+         ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
+           ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
+    {
+        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                           "========== Trace address 0x%016" PRIx64
+                           " is outside the 32-bit symbolizer range ==========",
+                           cpu->addr );
+        TRACEStateChanged( &r->i, EV_CH_ADDRESS );
+        TRACEStateChanged( &r->i, EV_CH_ENATOMS );
+        TRACEStateChanged( &r->i, EV_CH_EX_ENTRY );
+        TRACEStateChanged( &r->i, EV_CH_Q );
+        return;
+    }
+
+    if ( qEvent )
+    {
+        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
+                           cpu->qUnknown ? "(Q element: instruction count UNKNOWN)" :
+                           "(Q element: %" PRIu64 " instructions; branch outcomes unknown)",
+                           cpu->qCount );
+    }
+
+    if ( exReturn )
+    {
+        _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Exit ==========" );
+    }
+
+    /* 2: Deal with exception entry */
+    /* ============================ */
+    if ( ( r->i.protocol == TRACE_PROT_ETM35 ) && TRACEStateChanged( &r->i, EV_CH_CANCELLED ) )
+    {
+        /* This can be so with no exception too, for an instruction that was paused and is to be resumed */
+        _cancelLast( r );
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_RESUME ) )
+    {
+        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "(Instruction to be resumed, %d)", cpu->resume );
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
+    {
+        switch ( r->options->traceProt )
+        {
+            case TRACE_PROT_ETM35:
+            {
+                char exName[20];
+                const char *name = TRACEExceptionNameM( cpu->exception, exName, sizeof( exName ) );
+
+                /* The address in the packet is where the handler is. Where it will return to is not in the trace; it is */
+                /* wherever execution had got to, if that is known. It is not known after a return whose destination the */
+                /* trace source had not yet given, such as when one handler is entered straight from the end of another. */
+                if ( ( r->op.workingAddr != ( uint32_t )NO_DESTADDRESS ) && ( !r->stackDelPending ) )
+                {
+                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
+                                       cpu->exception, name, r->op.workingAddr, r->op.workingAddr );
+                }
+                else if ( r->exitNoAddr )
+                {
+                    /* Straight from the end of one handler into another, without going back to what was interrupted. */
+                    /* This is given the same way as ETMv4 trace sources give it.                                       */
+                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
+                                       cpu->exception, name, EXC_TAILCHAINED, EXC_TAILCHAINED );
+                }
+                else
+                {
+                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s), return address not known) ==========",
+                                       cpu->exception, name );
+                }
+
+                /* Whatever was reported before this is now beyond being cancelled */
+                r->undo.valid = false;
+                break;
+            }
+
+            case TRACE_PROT_MTB:
+                _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry ==========" );
+                break;
+
+
+            case TRACE_PROT_ETM4:
+
+                /* The address in the packet is the preferred return address. If it also arrives as an Address   */
+                /* element (EE=10) it is the target of the last flow change too, with nothing executed since.    */
+                bool addressElement = TRACEStateChanged( &r->i, EV_CH_ADDRESS );
+
+                if ( cpu->addr == ADDRESS_UNKNOWN )
+                {
+                    _traceReport( V_DEBUG, "Exception occurred without return address specification" );
+                }
+                else
+                {
+                    char exName[20];
+
+                    if ( addressElement )
+                    {
+                        /* An explicit address means any return stack candidate was not used */
+                        r->stackDelPending = false;
+                        r->op.workingAddr = ( uint32_t )cpu->addr;
+                    }
+                    else
+                    {
+                        /* No address, so if there was a return stack candidate in play then it was good */
+                        if ( ( r->stackDelPending ) && ( r->stackDepth ) )
+                        {
+                            r->stackDepth--;
+                        }
+
+                        r->stackDelPending = false;
+
+                        /* Atoms only take us as far as the last branch. Anything between there and the preferred return */
+                        /* address was executed before the exception was taken, so account for it now.                  */
+                        if ( ( r->op.workingAddr != ( uint32_t )NO_DESTADDRESS ) && ( cpu->addr > r->op.workingAddr ) &&
+                                ( cpu->addr - r->op.workingAddr <= MAX_EXCEPTION_RUN ) )
+                        {
+                            _runInstructions( r, 0, 0, false, true, ( uint32_t )cpu->addr );
+                        }
+                    }
+
+                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08" PRIx64 " ) ==========",
+                                       cpu->exception, TRACEExceptionNameETM4M( cpu->exception, exName, sizeof( exName ) ), r->op.workingAddr, cpu->addr );
+
+                    /* Exceptions do not go onto the return stack, the address we come back to is always given explicitly */
+                }
+
+                break;
+
+            default:
+                _traceReport( V_DEBUG, "Unrecognised trace protocol in exception handler" );
+                break;
+        }
+    }
+
+
+    /* 3: Collect flow affecting changes introduced by this event */
+    /* ========================================================== */
+    if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
+    {
+        /* Make debug report if calculated and reported addresses differ. This is most useful for testing when exhaustive  */
+        /* address reporting is switched on. It will give 'false positives' for uncalculable instructions (such as bx lr)   */
+        /* but it is a useful check that the jump decoder is working correctly.                                           */
+
+        if ( r->options->traceProt != TRACE_PROT_MTB )
+        {
+            _traceReport( V_DEBUG, "%sCommanded CPU Address change (Was:0x%08x Commanded:0x%08" PRIx64 ")" EOL,
+                          ( r->op.workingAddr == cpu->addr ) ? "" : "***INCONSISTENT*** ", r->op.workingAddr, cpu->addr );
+        }
+
+        /* Return Stack: If we had a stack deletion pending because of a candidate match, it was not one, so abort */
+        if ( r->stackDelPending )
+        {
+            _traceReport( V_DEBUG, "Stack delete aborted" );
+        }
+
+        r->stackDelPending = false;
+        r->exitNoAddr = false;
+        /* Whatever the state was, this is an explicit setting of an address, so we need to respect it */
+        r->op.workingAddr = (uint32_t)cpu->addr;
+    }
+    else if ( r->stackDelPending )
+    {
+        if ( exReturn )
+        {
+            /* A return from exception never matches the return stack, its destination address will be along shortly */
+            _traceReport( V_DEBUG, "Stack delete aborted" );
+            r->stackDelPending = false;
+        }
+        else if ( qEvent || ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ENATOMS ) ) || ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_LINEAR ) ) )
+        {
+            /* Return Stack: Flow has moved on with no address given, so the candidate match was good. Commit it. */
+            if ( r->stackDepth )
+            {
+                r->stackDepth--;
+                _traceReport( V_DEBUG, "Stack delete comitted" );
+            }
+
+            r->stackDelPending = false;
+        }
+
+        /* ...anything else has no bearing on the flow, so the decision stays pending */
+    }
+
+    if ( TRACEStateChanged( &r->i, EV_CH_LINEAR ) )
+    {
+        /* MTB-Specific mechanism: Execute instructions from the marked starting location to the indicated finishing one */
+        /* Disposition is all 1's because every instruction is executed.                                                 */
+        r->op.workingAddr = (uint32_t)cpu->addr;
+        targetAddr        = (uint32_t)cpu->toAddr;
+        linearRun         = true;
+        disposition       = 0xffffffff;
+        _traceReport( V_DEBUG, "Linear run 0x%08" PRIx64 " to 0x%08" PRIx64 EOL,
+                      cpu->addr, cpu->toAddr );
+    }
+
+    if ( qEvent )
+    {
+        /* Q does not provide per-instruction branch dispositions.  The
+         * following Address element, when present, is handled above. */
+        incAddr = 0;
+        TRACEStateChanged( &r->i, EV_CH_ENATOMS );
+    }
+    else if ( TRACEStateChanged( &r->i, EV_CH_ENATOMS ) )
+    {
+        /* Atoms represent instruction steps...some of which will have been executed, some stepped over. The number of steps is the   */
+        /* total of the eatoms (executed) and natoms (not executed) and the disposition bitfield shows if each individual instruction */
+        /* was executed or not. For ETM3 each 'run' of instructions is a single instruction with the disposition bit telling you if   */
+        /* it was executed or not. For ETM4 each 'run' of instructions is from the current address to the next possible change of     */
+        /* program flow (and which point the disposition bit tells you if that jump was taken or not).                                */
+        incAddr = cpu->eatoms + cpu->natoms;
+        disposition = cpu->disposition;
+
+        if ( ( r->i.protocol != TRACE_PROT_MTB ) && ( r->op.workingAddr == ( uint32_t )NO_DESTADDRESS ) )
+        {
+            /* Atoms that arrive when there is no address to apply them to cannot be placed. This is what happens after  */
+            /* a return that we have no destination for, and that the trace source did not give one for either (for    */
+            /* example because the matching call was made from code that we do not have). Say so, once, and do not     */
+            /* guess.                                                                                                  */
+            _traceReport( V_DEBUG, "Atoms received with no known address, ignored" );
+
+            if ( !r->flowLostReported )
+            {
+                _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Flow not known until next address ==========" );
+                r->flowLostReported = true;
+            }
+
+            incAddr = 0;
+        }
+        else
+        {
+            r->flowLostReported = false;
+        }
+    }
+
+    /* 4: Execute the flow instructions */
+    /* ================================ */
+    _runInstructions( r, incAddr, disposition, linearRun, false, targetAddr );
 }
 
 // ====================================================================================================
@@ -1075,6 +1500,7 @@ static bool _dumpBuffer( struct RunTime *r )
             return false;
         }
 
+        r->s->wfxIsBranch = r->options->wfxIsBranch;
         genericsReport( V_DEBUG, "Loaded %s" EOL, r->options->elffile );
     }
 
@@ -1087,14 +1513,26 @@ static bool _dumpBuffer( struct RunTime *r )
         TRACEDecoderForceSync( &r->i, false );
     }
 
-    /* Two calls in case buffer is wrapped - submit both parts */
-    TRACEDecoderPump( &r->i, &r->pmBuffer[r->rp], r->options->buflen - r->rp, _traceCB, r );
+    if ( r->wp >= r->rp )
+    {
+        /* Buffer is not wrapped, so the data are in a single contiguous run */
+        TRACEDecoderPump( &r->i, &r->pmBuffer[r->rp], r->wp - r->rp, _traceCB, r );
+    }
+    else
+    {
+        /* Buffer is wrapped, submit both parts; from the read pointer to the end, then from the start to the write pointer */
+        TRACEDecoderPump( &r->i, &r->pmBuffer[r->rp], r->options->buflen - r->rp, _traceCB, r );
+        TRACEDecoderPump( &r->i, &r->pmBuffer[0], r->wp, _traceCB, r );
+    }
 
-    /* The length of this second buffer can be 0 for case buffer is not wrapped */
-    TRACEDecoderPump( &r->i, &r->pmBuffer[0], r->wp, _traceCB, r );
+    /* That is all there is, so anything still waiting to be confirmed by the trace source is not going to be */
+    TRACEDecoderFlush( &r->i, _traceCB, r );
 
     /* Submit this constructed buffer for display */
-    SIOsetOutputBuffer( r->sio, r->numLines, r->numLines - 1, &r->opText, false );
+    if ( r->sio )
+    {
+        SIOsetOutputBuffer( r->sio, r->numLines, r->numLines - 1, &r->opText, false );
+    }
 
     return true;
 }
@@ -1203,43 +1641,14 @@ static void _doFilesurface( struct RunTime *r )
     SIOsetCurrentLineno( r->sio, r->lineNum );
 }
 // ====================================================================================================
-static void _doSave( struct RunTime *r, bool includeDebug )
+static void _writeReport( struct RunTime *r, FILE *f, bool includeDebug )
 
-/* Save buffer in both raw and processed formats */
+/* Write the processed output buffer to file */
 
 {
-    FILE *f;
     char fn[SCRATCH_STRING_LEN];
     uint32_t w;
     char *p;
-
-    snprintf( fn, SCRATCH_STRING_LEN, "%s.trace", SIOgetSaveFilename( r->sio ) );
-    f = fopen( fn, "wb" );
-
-    if ( !f )
-    {
-        SIOalert( r->sio, "Save Trace Failed" );
-        return;
-    }
-
-    w = r->rp;
-
-    while ( w != r->wp )
-    {
-        fwrite( &r->pmBuffer[w], 1, 1, f );
-        w = ( w + 1 ) % r->options->buflen;
-    }
-
-    fclose( f );
-
-    snprintf( fn, SCRATCH_STRING_LEN, "%s.report", SIOgetSaveFilename( r->sio ) );
-    f = fopen( fn, "wb" );
-
-    if ( !f )
-    {
-        SIOalert( r->sio, "Save Report Failed" );
-        return;
-    }
 
     w = 0;
 
@@ -1283,6 +1692,98 @@ static void _doSave( struct RunTime *r, bool includeDebug )
         fwrite( EOL, strlen( EOL ), 1, f );
         w++;
     }
+}
+// ====================================================================================================
+static int _headless( struct RunTime *r, struct Stream *stream )
+
+/* Non-interactive operation; decode the whole of the input file, write the report, and leave */
+
+{
+    struct timeval tv;
+    FILE *f;
+
+    while ( stream )
+    {
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000;
+        r->rawBlock.fillLevel = 0;
+        enum ReceiveResult result = stream->receive( stream, r->rawBlock.buffer, TRANSFER_SIZE, &tv, ( size_t * )&r->rawBlock.fillLevel );
+
+        if ( r->rawBlock.fillLevel > 0 )
+        {
+            if ( PROT_OFLOW == r->options->commProt )
+            {
+                OFLOWPump( &r->c, r->rawBlock.buffer, r->rawBlock.fillLevel, _OFLOWpacketRxed, r );
+            }
+            else
+            {
+                _processBlock( r );
+            }
+        }
+
+        if ( ( result != RECEIVE_RESULT_OK ) || ( r->rawBlock.fillLevel <= 0 ) )
+        {
+            break;
+        }
+    }
+
+    if ( !_dumpBuffer( r ) )
+    {
+        return -1;
+    }
+
+    f = fopen( r->options->reportFile, "wb" );
+
+    if ( !f )
+    {
+        genericsReport( V_ERROR, "Could not open report file %s" EOL, r->options->reportFile );
+        return -1;
+    }
+
+    _writeReport( r, f, r->options->withDebugText );
+    fclose( f );
+    genericsReport( V_INFO, "Wrote %d lines to %s" EOL, r->numLines, r->options->reportFile );
+    return OK;
+}
+// ====================================================================================================
+static void _doSave( struct RunTime *r, bool includeDebug )
+
+/* Save buffer in both raw and processed formats */
+
+{
+    FILE *f;
+    char fn[SCRATCH_STRING_LEN];
+    uint32_t w;
+
+    snprintf( fn, SCRATCH_STRING_LEN, "%s.trace", SIOgetSaveFilename( r->sio ) );
+    f = fopen( fn, "wb" );
+
+    if ( !f )
+    {
+        SIOalert( r->sio, "Save Trace Failed" );
+        return;
+    }
+
+    w = r->rp;
+
+    while ( w != r->wp )
+    {
+        fwrite( &r->pmBuffer[w], 1, 1, f );
+        w = ( w + 1 ) % r->options->buflen;
+    }
+
+    fclose( f );
+
+    snprintf( fn, SCRATCH_STRING_LEN, "%s.report", SIOgetSaveFilename( r->sio ) );
+    f = fopen( fn, "wb" );
+
+    if ( !f )
+    {
+        SIOalert( r->sio, "Save Report Failed" );
+        return;
+    }
+
+    _writeReport( r, f, includeDebug );
 
     fclose( f );
 
@@ -1297,7 +1798,11 @@ static void _doExit( void )
     _r.ending = true;
     /* Give them a bit of time, then we're leaving anyway */
     usleep( 200 );
-    SIOterminate( _r.sio );
+
+    if ( _r.sio )
+    {
+        SIOterminate( _r.sio );
+    }
 }
 
 // ====================================================================================================
@@ -1311,7 +1816,7 @@ int main( int argc, char *argv[] )
 
 {
     int32_t lastTTime, lastTSTime, lastHTime;
-    struct Stream *stream;              /* Stream that we are collecting data from */
+    struct Stream *stream = NULL;       /* Stream that we are collecting data from */
     struct timeval tv;
     enum SIOEvent s;
 
@@ -1350,6 +1855,7 @@ int main( int argc, char *argv[] )
         return -1;
     }
 
+    _r.s->wfxIsBranch = _r.options->wfxIsBranch;
     genericsReport( V_DEBUG, "Loaded %s" EOL, _r.options->elffile );
 
     /* This ensures the atexit gets called */
@@ -1372,12 +1878,41 @@ int main( int argc, char *argv[] )
 
 #endif
 
+    if ( _r.options->reportFile )
+    {
+        /* Non-interactive, so make sure the whole of the file will fit into the buffer */
+        struct stat st;
+
+        if ( ( 0 == stat( _r.options->file, &st ) ) && ( st.st_size >= _r.options->buflen ) )
+        {
+            _r.options->buflen = st.st_size + 2;
+        }
+    }
+
     /* Create the buffer memory */
     _r.pmBuffer = ( uint8_t * )calloc( 1, _r.options->buflen );
 
     TRACEDecoderInit( &_r.i, _r.options->traceProt, !( _r.options->noAltAddr ), _traceReport );
 
+    /* Everything that this can disassemble is M profile */
+    TRACEDecoderSetSpeculation( &_r.i, _r.options->specDepth, true );
+
     OFLOWInit( &_r.c );
+
+    if ( _r.options->reportFile )
+    {
+        /* Non-interactive operation, no screen handling needed */
+        int ret = _headless( &_r, stream );
+
+        if ( stream )
+        {
+            stream->close( stream );
+            free( stream );
+        }
+
+        symbolDelete( _r.s );
+        return ret;
+    }
 
     /* Create a screen and interaction handler */
     _r.sio = SIOsetup( _r.progName, _r.options->elffile, ( _r.options->file != NULL ) );

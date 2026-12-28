@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "stream.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -46,7 +47,8 @@ static enum ReceiveResult _posixSocketStreamReceive( struct Stream *stream, void
 
     if ( r < 0 )
     {
-        return RECEIVE_RESULT_ERROR;
+        /* A signal arriving (the terminal being resized, for one) is not the connection failing */
+        return ( errno == EINTR ) ? RECEIVE_RESULT_TIMEOUT : RECEIVE_RESULT_ERROR;
     }
 
     if ( r == 0 )
@@ -56,6 +58,11 @@ static enum ReceiveResult _posixSocketStreamReceive( struct Stream *stream, void
     }
 
     ssize_t result = recv( self->socket, buffer, bufferSize, 0 );
+
+    if ( ( result < 0 ) && ( errno == EINTR ) )
+    {
+        return RECEIVE_RESULT_TIMEOUT;
+    }
 
     if ( result <= 0 )
     {

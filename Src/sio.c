@@ -234,6 +234,12 @@ static void _moveCursor( struct SIOInstance *sio, int lines )
 {
     int dir = ( lines < 0 ) ? -1 : 1;
 
+    if ( ( !sio->opTextWline ) || ( !sio->opText ) || ( !*sio->opText ) )
+    {
+        /* Nothing to move around in */
+        return;
+    }
+
     while ( lines && ( ( ( dir == -1 ) && ( sio->opTextRline ) ) || ( ( dir == 1 ) && ( sio->opTextRline < sio->opTextWline - 1 ) ) ) )
     {
         sio->opTextRline += dir;
@@ -379,7 +385,7 @@ static enum SIOEvent _processRegularKeys( struct SIOInstance *sio )
             break;
 
         case 360: /* ---------------------------- END -------------------------------------------- */
-            sio->opTextRline = sio->opTextWline - 1;
+            sio->opTextRline = sio->opTextWline ? sio->opTextWline - 1 : 0;
             _moveCursor( sio, -1 );
             _moveCursor( sio, 1 );
             op = SIO_EV_CONSUMED;
@@ -516,7 +522,7 @@ static enum SIOEvent _processSearchKeys( struct SIOInstance *sio )
         default: /* ---------------------------- Add valid chars to search string ---------------- */
             if ( ( sio->Key > 31 ) && ( sio->Key < 255 ) )
             {
-                sio->searchString = ( char * )realloc( sio->searchString, strlen( sio->searchString ) + 1 );
+                sio->searchString = ( char * )realloc( sio->searchString, strlen( sio->searchString ) + 2 );
                 sio->searchString[strlen( sio->searchString ) + 1] = 0;
                 sio->searchString[strlen( sio->searchString )] = sio->Key;
                 _updateSearch( sio );

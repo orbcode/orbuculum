@@ -19,3 +19,5 @@ tags
 *vcd
 r
 .#*
+build-ci/
+OUTSTANDING.md

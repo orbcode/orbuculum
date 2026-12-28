@@ -1,727 +1,559 @@
 [![Build Linux binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-linux.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-linux.yml)
-
 [![Build Windows binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml)
-
 [![Build OSX binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-osx.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-osx.yml)
-
 [![Discord](https://img.shields.io/discord/613131135903596547?logo=discord)](https://discord.gg/P7FYThy)
 
 ![Screenshot](https://raw.githubusercontent.com/orbcode/orbuculum/main/Docs/title.png)
 
-This is Orbuculum V2.2.0. Bugfixes for 2.2.x will be done in this branch. Development is generally done in feature branches and folded into main as those features mature - those are post 2.2.0.
+# Orbuculum
 
-Version 2.2.0 builds on 2.1.0 and adds several new CPU families, improved client application handling and the start of ETM4 support. Stats and timing are also much improved and the whole communications subsystem has been simplified and streamlined. Most importantly though, we have moved from 'legacy' protocol (basically, the exact same protocol that flows from the chip) for communications to 'orbflow' protocol. Orbflow protocol is an extensible packet oriented protocol which provides a more compact representation of the probe data. By default orbflow is used transparently between orbuculum and client applications. If you have an ORBTrace 1.4.0 or higher version then it is also used for communication from the probe to orbuculum. If you have your own legacy applications, or a version of ORBTrace less that 1.4.0, then the system will fall back to legacy protocol transparently. You can have a hybrid arrangement where some clients use legacy protocol and some use orbflow no problem.  As you might imagine this can quickly become complex so please yell up if any edge cases don't seem to work correctly!
+Orbuculum is a set of tools for decoding and presenting the data that comes out of the trace pins of a Cortex-M
+processor. It runs on Linux, OSX, FreeBSD and Windows.
 
-For the full benefit of this version you should be using ORBTrace mini Version 1.4.0 or higher. It will work with earlier versions but you won't get the in probe TPIU stripping or improved probe to host comms protocol support.
+An Orbuculum is a Crystal Ball, used for seeing things that would be otherwise invisible. It is a nodding reference to
+(the) Black Magic (debug probe).
 
-The CHANGES file now tells you what's been done recently.
+| To do this                                   | Go to                                             |
+|----------------------------------------------|---------------------------------------------------|
+| Find out what the suite is and what is in it | [1. What it is](#1-what-it-is)                    |
+| Get the tools onto a machine                 | [3. Installing](#3-installing)                    |
+| Make a target produce trace                  | [4. Configuring the target](#4-configuring-the-target) |
+| Get trace flowing for the first time         | [5. Running orbuculum](#5-running-orbuculum)      |
+| Look up the options of one tool              | [6. The tools](#6-the-tools)                      |
+| See worked examples                          | [7. Using trace in battle](#7-using-trace-in-battle) |
+| Check a change before it is sent in          | [10. Testing](#10-testing)                        |
+| Look up an abbreviation                      | [12. Abbreviations](#12-abbreviations)            |
 
-Orbuculum now has an active Discord channel at https://discord.gg/P7FYThy . Thats the place to go if you need interactive help.
+**Contents**
 
-An Orbuculum is a Crystal Ball, used for seeing things that would
- be otherwise invisible. A  nodding reference to (the) BlackMagic
- (debug probe), BMP.
+1. [What it is](#1-what-it-is)
+2. [Background](#2-background)
+3. [Installing](#3-installing)
+4. [Configuring the target](#4-configuring-the-target)
+5. [Running orbuculum](#5-running-orbuculum)
+6. [The tools](#6-the-tools)
+7. [Using trace in battle](#7-using-trace-in-battle)
+8. [Other sources of trace](#8-other-sources-of-trace)
+9. [Reliability and speed](#9-reliability-and-speed)
+10. [Testing](#10-testing)
+11. [Version and status](#11-version-and-status)
+12. [Abbreviations](#12-abbreviations)
 
-You can find information about using this suite at [Orbcode](https://www.orbcode.org), especially the 'Data Feed' section.
+Interactive help is on the [Discord channel](https://discord.gg/P7FYThy). Walkthroughs of many uses of the suite are
+at [Orbcode](https://www.orbcode.org), especially in the 'Data Feed' section. What has changed recently is in
+[CHANGES.md](CHANGES.md).
 
-**ORBTrace Mini is now available for debug and realtime tracing. Go to [Orbcode](https://www.orbcode.org) for more info.**
+**ORBTrace mini is available for debug and realtime tracing. Go to [Orbcode](https://www.orbcode.org) for more
+information.**
 
-The code is in daily use and small issues are patched as they are found. The software runs on Linux, OSX and Windows. Any bugs in a release version are treated as high priority issues. Functional enhancements will also be folded in as time permits. Currently progress is reasonably rapid, and patches are always welcome.
+---
 
-What is it?
-===========
+# 1. What it is
 
-Orbuculum is a set of tools for decoding and presenting output flows from
-the tracing output pins of a CORTEX-M CPU. Originally it only supported the SWO pin in UART format but it now also
-supports hardware for parallel tracing through ORBtrace as well as SWO in UART and Manchester formats.
-Numerous types of data can be output through these various
-pins, from multiple channels of text messages through to Program Counter samples and even full cycle accurate instruction trace.
-Processing these data gives you a huge amount of insight into what is really going on inside
-your CPU. The tools are all mix-and-match according to what you are trying to do. The current set is;
+A Cortex-M processor can report what it is doing through dedicated pins, while it runs and without being stopped.
+Many kinds of data can come out of these pins; multiple channels of text messages, Program Counter samples,
+exception entry and exit, and even full instruction trace. Processing these data gives a huge amount of insight into
+what is really going on inside the processor.
 
-* orbuculum: The main mux program which interfaces to the trace probe and then issues a network
-interface to which an arbitary number of clients can connect. This is
-used as a base interface to the target by other programs in the suite. Generally you configure
-this for the TRACE tool you're using and then you can just leave it running. It will grab
-data from the target and make it available to clients whenever it can.
+The data leaves the target through a probe. `orbuculum` collects the data from the probe and serves it on the network,
+and any number of client tools connect to it and each make something different of the same data.
 
-* orbcat: A simple cat utility for ITM channel data.
-
-* orbdump: A utility for dumping raw SWO data to a file for post-processing.
-
-* orbmortem: A post mortem analysis tool.
-
-* orbtop: A top utility to see what's actually going on with your target. It can also
-generate input files for dot and gnuplot for perty graphics.
-
-* orbstat: An analysis/statistics utility which can produce KCacheGrind input files.
-
-* orbtrace: The fpga configuration controller for use with ORBtrace hardware.
-
-* orbzmq: ZeroMQ server.
-
-* orblcd: LCD emulator on the host.
-
-There is also Python support in the [pyorb](https://github.com/orbcode/pyorb) repository.
-
-A few simple use cases are documented in the last section of this
-document, as are example outputs from using orbtop to report on the
-activity of BMP while emitting SWO packets.
-
-The data flowing from the SWO pin can be encoded
-either using NRZ (UART) or RZ (Manchester) formats.  The pin is a
-dedicated one that would be used for TDO when the debug interface is
-in JTAG mode. We have demonstrated
-ITM feeds of around 4.3MBytes/sec on a STM32F427 via SWO with Manchester
-encoding running at 48Mbps. SWO with UART encoding is good for 62Mbaud. The encoding of UART
-is less efficient than Manchester so those speeds come out largely the same. Users are advised
-to use Manchester encoding if their probe supports it because then they don't have to stress about
-data speeds (it's autobauding), clock changes or start/stop bits.
-
-The data flowing from the parallel TRACE pins is clocked using a separate TRACECLK pin. There can
-be 1-4 TRACE pins which obviously give you much higher bandwidth than the single SWO. Using ORBTrace
-we have demonstrated ITM feeds of around 12.5MBytes/sec on a STM32F427 via 4 bit parallel trace. These are not
-typos, parallel trace really does run that fast if you've got suitable hardware.
-
-Whatever it's source, orbuculum takes these data flow and makes them accessible to tools on the host
-PC. At its core it takes data from the source, decodes it and presents it on a network
-interface...both orbflow and legacy protocols are available. The Orbuculum tools don't care if the data
-originates from a RZ or NRZ port, SWO or TRACE, or at what speed....that's all the job
-of the interface.
-
-At the present time Orbuculum supports ten devices for collecting trace
-from the target;
-
-* Black Magic Debug Probe (BMP)
-* SEGGER JLink
-* generic USB TTL Serial Interfaces
-* FTDI High speed serial interfaces
-* OpenOCD (Add a line like `tpiu config internal :3443 uart off 32000000` to your openocd config to use it...more detailed configuration info at the bottom of this document)
-* PyOCD (Add options like `enable_swv: True`, `swv_system_clock: 32000000` to your `pyocd.yml` to use it.)
-* ECPIX-5 ECP5 Breakout Board for parallel trace
-* Anything capable of saving the raw SWO data to a file
-* Anything capable of offering SWO on a TCP port
-* ORBTrace Mini (V1.4.0 or higher for orbflow support)
-
-Note that current support for the ECPIX-5 breakout board is based on the original BOB, the designs for which
-are in the orbtrace_hw repository. BOB2 support will be added when we get around to it (probably when we decide we
-need USB3 support...unlikely to be yet a while).
-
-For 'normal' users we highly reccomend the ORBTrace mini probe for the best experience using this stuff. That's
-not particularlly to make money (the designs are in the orbtrace_hw directory...feel free to build you own), but
-because that hardware has been tuned for the job to be done. Getting an ORBTrace allows you to participate in the
-project, it's not a product yet, although it does work remarkably well.
-
-gdb setup files for each device type can be found in the `Support` directory. You'll find
-example get-you-going applications in the [Orbmule](https://github.com/orbcode/orbmule) repository including
-`gdbinit` scripts for OpenOCD, pyOCD and Black Magic Debug Application (BMDA). There are walkthroughs for lots of examples
-of the use of the suite at [Orbcode](https://orbcode.org).
-
-When using SWO Orbuculum can use, or bypass, the TPIU. The TPIU adds overhead
-to the datastream, but provides better synchronisation if there is corruption
-on the link. To include the TPIU in decode stack, provide the -T
-option on the orbuculum command line. If you don't provide it, and the ITM decoder sees
-TPIU syncs in the datastream, it will complain. This is deliberate
-after I spent two days trying to find an obscure bug 'cos I'd left the `-T` option off. If you don't specify, then
-only TPIU stream 1 is decoded over legacy protocol, so use the `-tx` option to add additional streams. If you have an
-end to end orbflow configuration with the probe stripping the TPIU framing then all streams are passed transparently
-throughout the system and you don't need to worry about `-T` or `-tx`.
-
-Beware that in parallel trace the TPIU is mandatory...it must be stripped somewhere in the system; Either by the probe or by `orbuculum`. ORBTrace 1.4.0 and above does that automatically. Other probes...not so much.
-
-For legacy applications orbuculum makes the TPIU data streams available on
-consecutive TCP/IP ports...so `-t 1,2` would put stream 1 data out over TCP port 3443 and stream 2 over 3444, by default. Do
-not leave the first number out if you only want output from the second stream...that won't end well.  orbflow (on port 3402 by default)
-supports all streams simultaneously, putting them under separate 'tags'.
-
-When in NRZ (UART) mode the SWO data rate that comes out of the chip _must_
-match the rate that the debugger expects. On the BMP speeds of
-2.25Mbps are normal, TTL Serial devices tend to run a little slower
-but 921600 baud is normally acheivable. On BMP the baudrate is set via
-the gdb session with the 'monitor traceswo xxxx' command. For a TTL
-Serial device its set by the Orbuculum command line.  Segger devices
-can normally work faster, but no experimentation has been done to
-find their max limits, it's probably dependent on the specific JLink
-you are using, and the available baudrates appear to be quantised.
-ORBTrace Mini can operate with UART encoded SWO at any speed from 125Kbits/sec up to 62MBits/sec. It
-also supports Manchester encoded SWO at up
-to 48Mbps. The advantage of Manchester encoding is that there's no speed matching needed to use it, and it should
-continue to work correctly even if the target clock speed changes (e.g. when it goes
-into a low power mode). This is a good thing, and is the way we normally use SWO for day-job.
-
-Configuring the Target
-======================
-
-Generally speaking, you will need to configure the target device to output
-SWO or parallel data. You can either do that through program code, or through magic
-incantations in gdb. The gdb approach is flexible but a bit clunky. novakov has created
-the libtrace repository which includes all the code needed to configure your target
-directly via progam code if you prefer to set things up that way.
-
-If you want to go via gdb then in the support directory you will find a script `gdbtrace.init` which contains a
-set of setup macros for the SWO functionality. Full details of how to set up these
-various registers are available from [Arm](https://static.docs.arm.com/ddi0403/e/DDI0403E_B_armv7m_arm.pdf) and
-you've got various options for the type of output generated, its frequency and it's content.
-
-Using these macros means you do not need to change your program code to be able to use
-facilities like `orbtop`. Obviously, if you want textual trace output, you need to generate
-that in your program!
-
-Information about the contents of this file can be found by importing it into your
-gdb session with `source gdbtrace.init` and then typing `help orbuculum`. Help on the
-parameters for each macro are available via the help system too (e.g. `help enableSTM32SWO`).
-
-In general, you will configure orbuculum via your local `.gdbinit` file. Several example files are
-also in the Support directory. 
-
-Anyway, generically, a configuration looks like this;
-
-    source Support/gdbtrace.init            <---- Source the trace specific stuff
-    target extended-remote /dev/ttyACM0     <-
-    monitor swdp_scan                       <-
-    file ofiles/firmware.elf                <-
-    attach 1                                <---- Connect to the target
-    set mem inaccessible-by-default off     <-
-    set print pretty                        <-
-    load                                    <---- Load the program
-
-    start                                   <---- and get to main
-
-    # ---------- Using Stm32F1 as debuggee---------------------------
-    enableSTM32SWO                          <*--- turn on SWO output pin on CPU
-    # ----------ALTERNATIVELY, for Stm32F4 as debuggee----------------
-    enableSTM32SWO 4                        <*--- turn on SWO output pin on CPU
-    # ----------END OF ALTERNATIVE-----------------------------------
-
-    # ---------- EITHER, IF USING A BLUEPILL-------------------------
-    monitor traceswo 2250000                <*--- wakeup tracing on the probe
-    prepareSWO SystemCoreClock 2250000 1 0  <*--- Setup SWO timing (Bluepill case)
-
-    # ----------ALTERNATIVELY, FOR GENUINE BMP-----------------------
-    monitor traceswo                        <*--- Enable BMP traceswo output
-    prepareSWO SystemCoreClock 200000 0 1   <*--- Setup SWO timing (BMP case)
-    # ----------END OF ALTERNATIVE-----------------------------------
-
-    dwtSamplePC 1                           <-
-    dwtSyncTap 3                            <-
-    dwtPostTap 1                            <-
-    dwtPostInit 1                           <-
-    dwtPostReset 15                         <-
-    dwtCycEna 1                             <---- Configure Data Watch/Trace
-
-    ITMId 1                                 <-
-    ITMGTSFreq 3                            <-
-    ITMTSPrescale 3                         <-
-    ITMTXEna 1                              <-
-    ITMSYNCEna 1                            <-
-    ITMEna 1                                <---- Enable Instruction Trace Macrocell
-
-    ITMTER 0 0xFFFFFFFF                     <---- Enable Trace Ports
-    ITMTPR 0xFFFFFFFF                       <---- Make them accessible to user level code
-
-Alternatively, if you're using parallel trace via ORBTrace remove the lines marked <*- above and
-replace them with the following;
-
-    enableSTM32TRACE                         <---- Switch on parallel trace on the STM32
-
-...be careful to set the trace width to be the same as what you've configured on the FPGA. It defaults to four bits wide. While
-we're here it's worth mentioning the `startETM` command too, that outputs tracing data. That is
-needed for `orbmortem`.
-
-In-code configuration
----------------------
-Trace components may also be configured directly from code running on the target. Such an
-approach is useful for setting up more invasive tracing or logging output.
-
-CMSIS-compatible headers, provided by many chip vendors, include all necessary type definitions and constants.
-However they are not the most straightforward, so it might be easier to use Orbcode's libtrace
-library: https://orbcode.github.io/libtrace/
-
-Building on Linux
-=================
-
-Dependencies
-------------
-* libusb-1.0
-* cmake
-* pkg-config
-* libczmq5-dev
-* ncurses-dev
-* libsdl2-dev
-* libzstd-dev
-* libelf-dev
-* libcapstone-dev
-
-On Debian 12, at least, the following command should get you everything you need;
-
+```mermaid
+flowchart LR
+    T["Target<br/>(Cortex-M)"] -- "SWO or<br/>parallel trace" --> P["Probe<br/>(ORBTrace, BMP, J-Link, ...)"]
+    P -- "USB or serial" --> O["orbuculum<br/>(the mux)"]
+    F[("File or<br/>TCP source")] -.-> O
+    O -- "orbflow, TCP 3402" --> S
+    subgraph S["Clients from this suite"]
+        direction TB
+        C1["orbcat"]
+        C2["orbtop"]
+        C3["orbmortem"]
+        C4["orbzmq, orblcd,<br/>orbstat, orbdump, ..."]
+    end
+    O -- "legacy, TCP 3443+" --> C5["Other clients"]
 ```
-sudo apt-get install libusb-1.0-0-dev cmake pkg-config libczmq5-dev ncurses-dev libelf-dev libsdl2-dev libzstd-dev libcapstone-dev
+
+The tools are all mix-and-match according to what is being done. The current set is;
+
+| Tool                       | What it does                                                                              |
+|----------------------------|-------------------------------------------------------------------------------------------|
+| [`orbuculum`](#5-running-orbuculum) | The mux. It talks to the probe and serves the data to any number of network clients. It is configured for the probe in use and then left running |
+| [`orbcat`](#61-orbcat)     | A cat utility for ITM channel data                                                        |
+| [`orbtop`](#62-orbtop)     | A top utility that shows where the target spends its time. It can also write files for gnuplot |
+| [`orbmortem`](#63-orbmortem) | A post-mortem tool that shows the instructions executed up to the point that the target stopped |
+| [`orbzmq`](#64-orbzmq)     | A ZeroMQ server for ITM data                                                              |
+| [`orblcd`](#65-orblcd)     | An LCD panel emulator on the host                                                         |
+| [`orbdump`](#66-orbdump)   | Dumps raw trace data to a file for later processing                                       |
+| [`orbstat`](#67-orbstat-and-orbprofile) | Analysis and statistics, including KCacheGrind input files                   |
+| [`orbprofile`](#67-orbstat-and-orbprofile) | Profiling from instruction trace. In development                          |
+| [`orbtrace`](#68-orbtrace) | Configures ORBTrace probe hardware                                                        |
+
+There is also Python support in the [pyorb](https://github.com/orbcode/pyorb) repository, and get-you-going example
+applications for targets in the [orbmule](https://github.com/orbcode/orbmule) repository.
+
+# 2. Background
+
+This section explains the terms that the rest of the document uses. A reader who already has trace flowing can go
+straight to [The tools](#6-the-tools).
+
+## 2.1 Where the data comes from
+
+There are two ways for trace to leave the target;
+
+| Route          | Pins                         | Encoding                         | Demonstrated ITM rate (STM32F427) | Notes |
+|----------------|------------------------------|----------------------------------|-----------------------------------|-------|
+| SWO            | One. It is the pin that is TDO when the debug interface is in JTAG mode | Manchester (RZ) | About 4.3 MBytes/sec, at 48 Mbps on the wire | Autobauding. This is the one to use if the probe supports it |
+| SWO            | The same one                 | UART (NRZ)                       | Much the same, at up to 62 Mbaud  | The rate from the target must match the rate that the probe expects |
+| Parallel trace | TRACECLK and 1 to 4 data pins | Clocked by TRACECLK             | About 12.5 MBytes/sec, 4 bit, through ORBTrace | Needed for instruction trace, and so for [`orbmortem`](#63-orbmortem) |
+
+These are not typos. Parallel trace really does run that fast with suitable hardware.
+
+Whatever its source, the tools do not care whether the data came from SWO or parallel trace, in which encoding, or at
+what speed. That is all the job of the probe and of `orbuculum`.
+
+### Matching the speed of UART encoded SWO
+
+With UART encoding the rate that comes out of the target _must_ match the rate that the probe expects;
+
+| Probe              | Typical rate                              | How the rate is set                         |
+|--------------------|-------------------------------------------|---------------------------------------------|
+| BMP                | 2.25 Mbps                                 | `monitor traceswo <rate>` in the gdb session |
+| USB TTL serial     | A little slower; 921600 baud is normally achievable | The `orbuculum` command line (`-a`) |
+| SEGGER J-Link      | Faster, and the available rates appear to be quantised. It probably depends on the specific J-Link, and no experiments have been done to find the limits | By the J-Link |
+| ORBTrace mini      | Anything from 125 Kbits/sec to 62 Mbits/sec | `orbtrace -a` (see [6.8](#68-orbtrace))   |
+
+Manchester encoding needs no speed matching, and it continues to work if the clock speed of the target changes (for
+example when it goes into a low power mode). This is a good thing, and it is the way that we normally use SWO for
+the day-job. ORBTrace mini supports it at up to 48 Mbps.
+
+## 2.2 Probes
+
+`orbuculum` can collect trace from ten kinds of source;
+
+| Source                                   | Notes                                                                    |
+|------------------------------------------|--------------------------------------------------------------------------|
+| ORBTrace mini                            | Version 1.4.0 or higher for orbflow support. Recommended                 |
+| Black Magic Debug Probe (BMP)            | The default if nothing else is specified                                 |
+| SEGGER J-Link                            |                                                                          |
+| Generic USB TTL serial interfaces        |                                                                          |
+| FTDI high speed serial interfaces        |                                                                          |
+| OpenOCD                                  | See [8.1](#81-openocd)                                                   |
+| PyOCD                                    | Add options such as `enable_swv: True` and `swv_system_clock: 32000000` to `pyocd.yml` |
+| ECPIX-5 ECP5 breakout board              | Parallel trace. Support is for the original breakout board, the designs for which are in the orbtrace_hw repository. Support for the second one will be added when we get around to it (probably when we decide that we need USB3, which is unlikely to be for a while) |
+| Anything that saves raw SWO data to a file | Read with `orbuculum -f`                                               |
+| Anything that offers SWO on a TCP port   | Read with `orbuculum -s`                                                 |
+
+For 'normal' users we highly recommend the ORBTrace mini probe for the best experience. That is not particularly to
+make money (the designs are in the orbtrace_hw repository, and anyone is free to build their own) but because that
+hardware has been tuned for the job. Getting an ORBTrace is a way to participate in the project. It is not a product
+yet, although it does work remarkably well.
+
+## 2.3 The TPIU
+
+The Trace Port Interface Unit (TPIU) in the target can wrap the trace in frames, which lets several streams share the
+pins. By convention stream 1 is ITM and stream 2 is ETM. The framing adds overhead, but it gives better
+synchronisation if there is corruption on the link.
+
+| Route          | Is TPIU framing used?                                                                      |
+|----------------|--------------------------------------------------------------------------------------------|
+| SWO            | Optional. It can be used or bypassed                                                       |
+| Parallel trace | Mandatory, and it must be removed somewhere in the system; either by the probe or by `orbuculum` |
+
+Who removes the framing depends on the probe;
+
+| Probe                          | What is needed                                                             |
+|--------------------------------|----------------------------------------------------------------------------|
+| ORBTrace mini 1.4.0 or higher  | Nothing. The probe removes the framing and every stream is passed through under its own tag. `-T` and `-t` are not needed, and `-T` gives a warning |
+| Anything else                  | Give `orbuculum` the `-T` option if the target has TPIU framing on, and `-t` to say which streams go to the legacy ports |
+
+Note that if `-T` is left off, and the ITM decoder sees TPIU synchronisation in the data, it complains. This is
+deliberate, after I spent two days trying to find an obscure bug because I had left the `-T` option off.
+
+Individual clients cannot remove TPIU framing. That was a fringe requirement, which can still be met by passing the
+data through `orbuculum` first, and the clients are simpler and smaller without it.
+
+## 2.4 Orbflow and the legacy protocol
+
+`orbuculum` serves the data in two protocols at once;
+
+| Protocol       | Default port     | What it carries                                                             |
+|----------------|------------------|-----------------------------------------------------------------------------|
+| Orbflow (OFLOW) | TCP 3402        | Every stream at once, each under its own 'tag'. Sequenced, COBS encoded messages with defined boundaries, with the redundant data removed. It can also carry other information from the probe, such as timestamps, voltages and currents |
+| Legacy         | TCP 3443 upwards | Exactly what flows from the target, one stream on each port. With `-t 1,2` stream 1 is on 3443 and stream 2 is on 3444 |
+
+```mermaid
+flowchart LR
+    P["Probe"] --> O["orbuculum"]
+    O -- "3402: orbflow<br/>tag 1 = ITM, tag 2 = ETM, ..." --> A["Clients from this suite"]
+    O -- "3443: legacy, first stream of -t" --> B["Legacy client"]
+    O -- "3444: legacy, second stream of -t" --> D["Legacy client"]
 ```
- 
-Build
------
 
-In general you'll find recent binaries available for your platform as build artifacts from the Github Actions we run for CI.
-Just go to the 'Actions' menu in github and then grab the artifacts from the latest builds. That's not the preferred method,
-but it's a quick-and-dirty solution.
+The legacy protocol passes everything through, which is wasteful because a fair few of the messages are 'nothing to
+see here'. Removing the TPIU framing in the probe saves a huge amount of bandwidth, and moving to tags lets other
+information be carried as well. That is why the change was made.
 
-If you do want to build the system, then the sequence is:
+All of this is mostly transparent to the user;
+
+* The clients in this suite use orbflow automatically when they connect to `orbuculum`.
+* With an ORBTrace mini of version 1.4.0 or higher, orbflow is also used from the probe to `orbuculum`, and the
+  messages are made in the probe itself. With anything older the system falls back to the legacy protocol.
+* Clients that only know the legacy protocol connect to TCP 3443 as they always did. A hybrid arrangement, where some
+  clients use legacy and some use orbflow, is no problem.
+* Some debug drivers (for example OpenOCD and PyOCD) can themselves provide an orbuculum-compatible legacy interface
+  on TCP 3443, to which the clients can connect directly without the mux. These only appear to support ITM at the
+  moment.
+
+Note that by default only stream 1 (ITM) is sent to the legacy ports; `-t` adds more. Do not leave the first number
+out of `-t` if only the second stream is wanted. That does not end well.
+
+As might be imagined, this can quickly become complex, so please shout if any edge case does not seem to work
+correctly.
+
+# 3. Installing
+
+## 3.1 Ready-made binaries
+
+Recent binaries for each platform are available as build artefacts from the GitHub Actions that we run for Continuous
+Integration; go to the 'Actions' menu on GitHub and take the artefacts from the latest build. That is not the preferred
+method, but it is a quick-and-dirty solution.
+
+## 3.2 Building
+
+The build is the same on every platform, once the dependencies are installed;
 
 ```
 >meson setup build
 >ninja -C build
 ```
 
-You may need to change the paths to your libusb files, depending on how well your build environment is set up. You might also want to change the install path, which defaults to putting everything under `/usr/local`, by passing the appropriate path to meson with a command line such as `meson setup --prefix=/usr build`...we've had some feedback that Arch doesn't find libraries under `/usr/local/lib`, for example. It's also worth noting that some releases of Ubuntu come with a pretty old version of meson so if you get errors you may need to install a more recent one via pip.
+What has to be installed first depends on the platform;
 
+| Platform | Command that installs the dependencies                                                    | See also |
+|----------|-------------------------------------------------------------------------------------------|----------|
+| Linux (Debian 12) | `sudo apt-get install libusb-1.0-0-dev cmake pkg-config libczmq5-dev ncurses-dev libelf-dev libsdl2-dev libzstd-dev libcapstone-dev` | [3.3](#33-notes-for-linux) |
+| OSX      | `brew install libusb zmq sdl2 libelf`                                                     | [3.4](#34-notes-for-osx) |
+| FreeBSD  | `pkg install capstone libzmq3 ncurses libelf ninja meson`                                 | [3.5](#35-notes-for-freebsd) |
+| Windows (MSys2/MinGW-w64) | `pacman -S mingw-w64-x86_64-meson mingw-w64-x86_64-SDL2 ninja mingw-w64-x86_64-libusb mingw-w64-x86_64-libelf mingw-w64-x86_64-toolchain mingw-w64-x86_64-zeromq git` | [3.6](#36-notes-for-windows) |
 
-Permissions and Access
-----------------------
-A udev rules files is included in ```Support/60-orbcode.rules``` The default installation will have already installed this to either `/usr/local/lib/udev/rules.d` or `/usr/lib/udev/rules.d`, but you may prefer to install it to ```/etc/udev/rules.d``` by hand, if required.
+Notes that apply to every platform;
 
-Building on OSX
-===============
+* The install path defaults to `/usr/local`. To change it, pass the path to meson, for example
+  `meson setup --prefix=/usr build`. (We have had some feedback that Arch does not find libraries under
+  `/usr/local/lib`, for example.)
+* The paths to the libusb files may need to be changed, depending on how well the build environment is set up.
+* Some releases of Ubuntu come with a pretty old version of meson. If there are errors, install a more recent one
+  with pip.
 
-* `brew install libusb zmq sdl2 libelf`
+## 3.3 Notes for Linux
 
-If you are on an Intel Mac: 
+A udev rules file is included as `Support/60-orbcode.rules`. The default installation puts it in either
+`/usr/local/lib/udev/rules.d` or `/usr/lib/udev/rules.d`. It can be installed to `/etc/udev/rules.d` by hand if that
+is preferred.
+
+## 3.4 Notes for OSX
+
+On an Intel Mac, set these before the build;
 
 ```
 export LDFLAGS="-L/usr/local/opt/binutils/lib"
 export CPPFLAGS="-I/usr/local/opt/binutils/include"
 ```
 
-If you are on an Apple Silicon Mac, do not export the environment variables.
+> **Warning:** On an Apple Silicon Mac do not set these. The Apple binutils must be used there. With the Homebrew
+> (x86) binutils there are linker errors.
 
-You can also see notes under [Issue #63](https://github.com/orbcode/orbuculum/issues/63) from Gasman2014 about building on a M1
-Mac. You need to watch out for Homebrew binutils...on an Apple Silicon Mac you must use the Apple binutils (e.g. avoid the above environment export
-so that x86 homebrew binutils is not used) or you will get linker errors.
+There are also notes from Gasman2014 about building on an M1 Mac under
+[Issue #63](https://github.com/orbcode/orbuculum/issues/63).
 
-And finally,
+## 3.5 Notes for FreeBSD
+
+The permissions of the device in `/dev/usb` have to be altered (run `usbconfig` to find the numbers). This could be
+automated with a `devd` file.
+
+## 3.6 Notes for Windows
+
+MinGW-w64 from MSys2 is the recommended environment for building the Windows distribution. The easiest way to get a
+proper one is to use [Chocolatey](https://community.chocolatey.org/packages/msys2). Ada and Fortran are not needed
+from the toolchain package.
+
+To get a single folder with Orbuculum and its MinGW dependencies, which can be moved to another machine or used
+outside the MSys2 shell, the steps are;
+
+1. Build as in [3.2](#32-building).
+2. Run `meson configure build --prefix A:/`
+3. Run `meson install -C ./build --destdir ./install --strip`
+
+The result is in `build/install`. `--prefix A:/` works around the way that meson constructs the install directory;
+without it a deeply nested path is generated in place of the clean `build/install`.
+
+### Debugging and tracing at the same time through ORBTrace
+
+> **Warning:** With the standard libusb, any tool that uses libusb to reach CMSIS-DAP (`orbuculum`, OpenOCD and
+> others) claims the whole ORBTrace device for itself. While `orbuculum` is running OpenOCD cannot find the debug
+> probe, for example. See libusb [issue 1177](https://github.com/libusb/libusb/issues/1177) and
+> [pull request 1181](https://github.com/libusb/libusb/pull/1181).
+
+Some debug software can fall back to the HID interface of CMSIS-DAP, but that is much slower than the 'proper' USB
+bulk interface.
+
+To ease the pain, the
+[Windows distribution built on GitHub](https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml?query=branch%3Amain)
+is built with a patched libusb, so that `orbuculum` itself is not hostile to other applications. Hopefully that
+situation is only temporary. The debug application needs the patched libusb as well, and there are two ways to give
+it one;
+
+| Approach | Effort | How well it works |
+|----------|--------|-------------------|
+| Rebuild the application with the [patched libusb](https://github.com/Novakov/libusb/tree/winusb-lazy-create-file) | Harder | The greatest chance of success |
+| Replace the `libusb-1.0.dll` that comes with the application with the one from the Orbuculum distribution | Easier | Works for PyOCD (replace the file in `<venv>/Lib/site-packages/libusb_package`). Does not work for xPack OpenOCD, because of the way that `libftdi.dll` is built |
+
+Please report both successes (which improve the chances of the patch being merged into upstream libusb) and failures
+(so that we can identify and fix issues that the patch introduces).
+
+# 4. Configuring the target
+
+The target has to be configured to output SWO or parallel trace. There are two ways to do it;
+
+| Way            | For                                                          | Against                    |
+|----------------|--------------------------------------------------------------|----------------------------|
+| From gdb       | Flexible. The program does not have to change for facilities such as `orbtop` to be used | A bit clunky |
+| From the program | Suits more invasive tracing, or logging that is always on  | The program has to change  |
+
+Obviously, textual output has to be generated by the program whichever way is chosen.
+
+## 4.1 From gdb
+
+`Support/gdbtrace.init` is a set of gdb macros for setting up trace. To see what is in it, read it into a gdb session
+with `source gdbtrace.init` and type `help orbuculum`. Each macro has help for its parameters too (for example
+`help enableSTM32SWO`). Full details of the registers behind these macros are available from
+[Arm](https://static.docs.arm.com/ddi0403/e/DDI0403E_B_armv7m_arm.pdf).
+
+The macros are normally called from a local `.gdbinit` file. There are examples in `Support/gdbinits`, and the
+[orbmule](https://github.com/orbcode/orbmule) repository has `gdbinit` scripts for OpenOCD, PyOCD and the Black Magic
+Debug Application.
+
+A configuration has four parts;
+
+**1. Connect to the target and load the program**
+
+    source Support/gdbtrace.init
+    target extended-remote /dev/ttyACM0
+    monitor swdp_scan
+    file ofiles/firmware.elf
+    attach 1
+    set mem inaccessible-by-default off
+    set print pretty
+    load
+    start
+
+**2. Switch on the trace pins.** This is the part that depends on the route and on the probe. Use one of these;
+
+| Route and probe                          | Commands                                                                     |
+|------------------------------------------|------------------------------------------------------------------------------|
+| SWO, STM32F1 target, Bluepill as probe   | `enableSTM32SWO`<br/>`monitor traceswo 2250000`<br/>`prepareSWO SystemCoreClock 2250000 1 0` |
+| SWO, STM32F1 target, genuine BMP         | `enableSTM32SWO`<br/>`monitor traceswo`<br/>`prepareSWO SystemCoreClock 200000 0 1` |
+| SWO, STM32F4 target                      | As above, with `enableSTM32SWO 4` in place of `enableSTM32SWO`              |
+| Parallel trace through ORBTrace, STM32   | `enableSTM32TRACE`                                                           |
+
+> **Warning:** For parallel trace the width set on the target must be the same as the width that the probe is
+> configured for. It defaults to four bits.
+
+**3. Configure the Data Watchpoint and Trace unit (DWT)**
+
+    dwtSamplePC 1
+    dwtSyncTap 3
+    dwtPostTap 1
+    dwtPostInit 1
+    dwtPostReset 15
+    dwtCycEna 1
+
+**4. Enable the Instrumentation Trace Macrocell (ITM)**, enable its channels, and make them accessible to user level
+code
+
+    ITMId 1
+    ITMGTSFreq 3
+    ITMTSPrescale 3
+    ITMTXEna 1
+    ITMSYNCEna 1
+    ITMEna 1
+    ITMTER 0 0xFFFFFFFF
+    ITMTPR 0xFFFFFFFF
+
+For instruction trace, which [`orbmortem`](#63-orbmortem) needs, also run `startETM`. The `describeETM` command
+reports what kind of ETM the target has.
+
+## 4.2 From the program
+
+The trace components can also be configured directly by code that runs on the target. The CMSIS-compatible headers
+that many chip vendors provide include all of the type definitions and constants that are needed. They are not the
+most straightforward, so it may be easier to use the [libtrace](https://orbcode.github.io/libtrace/) library that
+novakov has created.
+
+# 5. Running orbuculum
+
+## 5.1 Getting started
+
+Steps are;
+
+1. Connect the probe to the target and to the host.
+2. Start the mux, for example with `orbuculum --monitor 1000`. With no source given on the command line the input is
+   taken from a Black Magic Probe, or from an ORBTrace mini if one is found.
+3. Start the target producing trace (see [4. Configuring the target](#4-configuring-the-target)). `orbuculum` does
+   _not_ need gdb to be running, but a gdb session may be needed to start the output. BMP needs `traceswo` to be
+   turned on before it captures data from the SWO pin, for example.
+4. Start any client, for example `orbcat -c 0,"%c"`. Clients can be started and stopped at will.
+
+In step 2, `--monitor 1000` reports on the state of the link once every 1000 ms. If more than one probe is found
+then `orbuculum` offers a choice between them. To avoid the choice, give any unique part of the serial number of the
+probe with `-n`.
+
+`orbuculum` is specifically designed to be 'hardy' to the probe and the target being disconnected and restarted
+(as happens in the real world). In general the other programs in the suite stay alive while `orbuculum` itself is
+available. The intention is to give useful information whenever it can be obtained.
+
+## 5.2 Setting the probe up automatically
+
+`orbuculum` can call [`orbtrace`](#68-orbtrace) each time that a probe connects, which means that the probe is set
+up again if it is disconnected at any time. For example, to select Manchester SWO and supply the target with 3.3 V
+from an ORBTrace mini;
 
 ```
-meson setup build
-ninja -C build
+$ orbuculum --monitor 1000 --orbtrace '-T m -p vtref,3.3 -e vtref,on'
 ```
 
+The text given to `--orbtrace` is passed to `orbtrace` as its command line, so the options are those of
+[`orbtrace`](#68-orbtrace).
 
-Building on FreeBSD
-===================
-Install dependencies:
+## 5.3 Clients that cannot keep up
 
-* `pkg install capstone libzmq3 ncurses libelf ninja meson`
+Clients need to keep up with the flow of data. What happens to one that does not depends on the source;
 
-then build as normal:
+| Source   | What happens to a slow client                                                                    |
+|----------|--------------------------------------------------------------------------------------------------|
+| A probe  | It is disconnected. It is then free to connect again                                             |
+| A file   | The whole flow is slowed down until the client catches up, and no client loses data              |
+
+The easiest way to see the second case is to pause a client (`CTRL-Z` on an `orbcat` session) while `orbuculum` reads
+from a file. The data transfer goes to zero. When the client is restarted (`fg`) it carries on from where it left
+off.
+
+The practical limit on the number of clients is set by the speed of the host machine, but there is nothing to stop
+another machine on the local network being used as well.
+
+## 5.4 Options
+
+| Option                    | Argument           | Meaning                                                        |
+|---------------------------|--------------------|----------------------------------------------------------------|
+| `-a`, `--serial-speed`    | speed              | Use a serial port, at this speed                               |
+| `-E`, `--eof`             |                    | When reading from a file, terminate at the end of the file     |
+| `-f`, `--input-file`      | filename           | Take input from a file and not from a device                   |
+| `-h`, `--help`            |                    | Brief help                                                     |
+| `-l`, `--listen-port`     | port               | Port for incoming orbflow connections (default 3402). The legacy ports always start 41 above it (3443 by default) |
+| `-m`, `--monitor`         | interval           | Report on the state of the link every this many milliseconds, 500 at least. If a rate is given with `-a`, and is more than 100 bps, the percentage occupancy of the link is reported as well |
+| `-M`, `--no-colour`       |                    | Suppress colour in the output                                  |
+| `-n`, `--serial-number`   | serial             | Any unambiguous part of the serial number of the ORBTrace or BMP to connect to. Ignored for other probes |
+| `-o`, `--output-file`     | filename           | Record the trace data locally. These are the unaltered data from the source, with a 16 byte magic header. Useful for replay and for testing other tools |
+| `-O`, `--orbtrace`        | "options"          | Run `orbtrace` with these options each time a probe connects (see [5.2](#52-setting-the-probe-up-automatically)) |
+| `-p`, `--serial-port`     | port               | Serial port to use. If it is not given the default is a Black Magic Probe |
+| `-P`, `--pace`            | microseconds       | Delay between blocks of data sent to clients. Used when the source is a file, ignored otherwise |
+| `-s`, `--server`          | address:port       | Take input from a TCP source                                   |
+| `-T`, `--tpiu`            |                    | Remove TPIU framing from the incoming data (see [2.3](#23-the-tpiu)) |
+| `-t`, `--tag`             | stream,stream,...  | Streams to decode and send to the legacy ports (default 1). See [2.4](#24-orbflow-and-the-legacy-protocol) |
+| `-v`, `--verbose`         | level              | 0 (errors) to 3 (debug)                                        |
+| `-V`, `--version`         |                    | Print the version and the connected USB devices, and exit      |
+
+# 6. The tools
+
+Every tool reports its options with `-h`. These options mean the same thing in every client that has them, and are
+not repeated in the tables below;
+
+| Option                    | Argument     | Meaning                                                              |
+|---------------------------|--------------|----------------------------------------------------------------------|
+| `-f`, `--input-file`      | filename     | Take input from a file                                               |
+| `-h`, `--help`            |              | Brief help                                                           |
+| `-M`, `--no-colour`       |              | Suppress colour in the output                                        |
+| `-n`, `--itm-sync`        |              | Enforce the synchronisation requirement for ITM (the ITM has to issue syncs) |
+| `-p`, `--protocol`        | protocol     | Protocol to communicate with; `OFLOW` (the default) or `ITM` (`ETM` for `orbmortem` and `orbprofile`). It must be given if `-s` is |
+| `-s`, `--server`          | server:port  | Where to connect to. The default is the `orbuculum` mux on this machine |
+| `-t`, `--tag`             | number       | Orbflow tag to decode. Normally 1, which is ITM (2, which is ETM, for `orbmortem` and `orbprofile`) |
+| `-v`, `--verbose`         | level        | 0 (errors) to 3 (debug)                                              |
+| `-V`, `--version`         |              | Print the version and exit                                           |
+
+`-s` connects a client directly to any source that exports clean trace data on a TCP port, with no mux in the way;
+`-s localhost:2332 -p ITM` for a SEGGER J-Link, for example.
+
+> **Warning:** `-p` must be given whenever `-s` is. A client cannot know what is at the other end of a server that it
+> has been pointed at, so it stops with an error and does not guess.
+
+## 6.1 orbcat
+
+`orbcat` writes the data from the ITM software and hardware channels to stdout, which makes it very useful as the
+input to other programs. Any number of instances can run at the same time, and each decodes its own feed
+independently. To replicate the data delivered over ITM channel 0;
 
 ```
->meson setup build
->ninja -C build
+$ orbcat -c 0,"%c"
 ```
 
-Note that you will have to alter permissions of the device in `/dev/usb` (run `usbconfig` to find the numbers). This could be automated with a `devd` file.
+Any number of `-c` options can be given, which combines the data from those channels into one stream.
 
-Building on Windows
-===================
+| Option                 | Argument          | Meaning                                                           |
+|------------------------|-------------------|-------------------------------------------------------------------|
+| `-c`, `--channel`      | number,format     | Channel to add to the output, with printf formatting. Repeat for each channel |
+| `-C`, `--cpufreq`      | frequency in kHz  | (Scaled) speed of the processor, for turning the timestamps from the target into time. With this set, `-T s` and `-T t` give milliseconds and thousandths of a millisecond, provided that the target generates timestamps |
+| `-E`, `--eof`          |                   | Terminate when the file or socket ends, and do not wait for more  |
+| `-g`, `--trigger`      | character         | Character that triggers a timestamp (default newline). It is removed from the output and replaced with a newline and a timestamp in the form set by `-T`. Control characters such as `\n` and `\t` can be given |
+| `-T`, `--timestamp`    | a, r, d, s or t   | Add a timestamp; absolute, relative (to the start of the session), delta, system timestamp, or system timestamp delta. The timestamp is taken when the first character after the trigger arrives, so a long line is stamped with when it started |
+| `-x`, `--exceptions`   |                   | Include exception information in the output, in time order        |
 
-MinGW-w64 from MSys2 is recommended as the environment for building the Windows distribution. The easiest way to get proper MSys2/MinGW-w64 environment is to use Chocolatey (https://community.chocolatey.org/packages/msys2).
+> **Warning:** There must be no spaces inside the argument of `-c`. A space is taken as the start of a new option,
+> which generally does not end up doing what was wanted.
 
-Dependencies
-------------
-* mingw-w64-x86_64-libusb
-* mingw-w64-x86_64-libelf
-* mingw-w64-x86_64-zeromq
-* mingw-w64-x86_64-meson
-* mingw-w64-x86_64-SDL2
-* mingw-w64-x86_64-toolchain (Ada and Fortran are not needed)
-* ninja
-* git
+Notes on timestamps;
 
-In MSys2/MinGW-w64 run command: `pacman -S mingw-w64-x86_64-meson mingw-w64-x86_64-SDL2 ninja mingw-w64-x86_64-libusb mingw-w64-x86_64-toolchain mingw-w64-x86_64-zeromq git` to install all required dependencies.
+* The frequency given to `-C` has to be scaled by the prescaler set in the ITM Control Register (/1, /4, /16 or /64).
+* The system timestamps (`s` and `t`) come from the target, and read as zero unless it generates timestamps.
+* The accuracy of `a`, `r` and `d` depends on the host.
 
-Note that at the moment the Windows build is using a forked libusb because of constraints in the upstream build opening multiple interfaces on the same device at the same time. Hopefully that situation is only temporary.
+## 6.2 orbtop
 
-Build
------
-
-The command line to build the Orbuculum tool suite is:
-
-```
->meson setup build
->ninja -C build
-```
-
-In order to get single folder with Orbuculum and MinGW dependencies run:
+`orbtop` samples the Program Counter to show where the program spends its time. By default it updates once a second.
+Samples that fall inside a function are totalled for that function, and samples that match nothing are reported as
+'Unknown'. It always needs the ELF file, which is where the symbols come from;
 
 ```
->meson configure build --prefix A:/
->meson install -C ./build --destdir ./install --strip
+$ orbtop -e ~/Develop/STM32F103-skel/ofiles/firmware.elf
 ```
 
-`--prefix A:/` is required to workaround how Meson constructs the install directory. Without it a deeply nested path will be generated instead of the clean `build/install`.
-
-Orbuculum executables along with MinGW-w64 dependencies will be installed into `build/install` and can be transfered to different machine or used outside of MSys2 shell.
-
-Communications
-==============
-
-Originally orbuculum provided a TCP/3443 port to which an arbitary number of clients could connect
-and each one would receive a clean copy of the data from the probe. Optionally, the TPIU framing could
-be stripped off by orbuculum so that individual clients didn't have to do it and each TPIU stream would then
-appear on consecutive ports; Generally, that means that ITM messages appeared on TCP/3443 and ETM on TCP/3444.
-
-Some debug drivers (e.g. openocd, pyocd) can now create an orbuculum-compatible interface on TCP/3443, which
-allows you to connect the rest of the suite to that directly, without needing to use the orbuculum mux itself.
-These really only appear to support ITM at the moment.
-
-However, times have moved on. Passing all those data through transparently was wasteful as a fair few messages 
-were 'nothing to see here'. Orbuculum now supports a new protocol, orbflow (OFLOW). Orbflow is normally carried on TCP/3402. 
-It is a bit more intelligent than simply passing through the messages from the probe. It turns the stream of data into
-COBS encoded sequenced messages with defined boundries and it also removes the redundant data. When used
-in conjunction with an ORBTrace 1.4.0 or higher probe the orbflow messages are created in the probe itself, providing a further
-performance improvement.
-
-Basically, all of this is mostly transparent to the regular end user. Orbflow is automatically used for communication
-between orbuculum and its clients if it's available, and Orbuculum still provides the TCP/3443 port it always did,
-which you can connect to in the same way as you used to if you've got custom clients. Orbflow will give you a performance
-improvement, but it's otherwise transparent to users.
-
-There are come slight changes to the command line options though. Historically, when using TPIU decoding,
-you had to specify the channels to be decoded with an option like `-T 1,2`. You now simply need to tell orbuculum
-which tags to reflect over legacy protocol using `-t 1,2` and, if your probe doesn't remove TPIU framing automatically, specify the `-T`
-option on its own....if you try to specify the `-T` option and you've got an ORBTrace that supports Orbflow protocol
-then you'll get a warning because TPIU framing removal is done automatically in the probe in that case, so you
-don't generally need it....it's still possible to do it because there are some edge cases where it's useful, but you will
-know why you need it if you need it, and you'll know to ignore the warning. If you're using end-to-end orbflow then you can
-ignore the `-T` and `-tx` options altogether, although you might still need to tell the client which tag to access.
-
-Note that individual clients cannot now strip TPIU. This was a fringe requirement which can still be met by piping via
-`orbuculum` first. Clients are simpler and smaller as a result of removing this.
-
-Why have we made this change? Well, decoding TPIU on the probe saves a huge amount of bandwidth, and moving to the
-tag based approach lets us convey other information from the probe too such as timestamps, voltages and currents.
-
-
-Using
-=====
-
-The command line options for Orbuculum are available by running
-orbuculum with the -h option.
-
-Simply start orbuculum with the correct options for your trace probe and
-then you can start or stop other utilities as you wish. A typical command
-to run orbuculum would be;
-
-```$ orbuculum --monitor 1000```
-
-In this case, because no source options were provided on the command line, input
-will be taken from a Blackmagic probe USB SWO feed, or from an ORBTrace mini if it can find one. If multiple
-probes are found you will get the option to choose between them. To avoid this choice, add any unique part of the
-serial number for the probe you want to use on the command line.
-The command above will start the daemon with a monitor reporting interval of 100ms.  Orbuculum exposes TCP ports 3402 and 3443 to which
-network clients can connect. 3402 delivers orbflow, 3443+x deliver raw frames. Both will relay to any
-client that is connected (such as orbcat or orbtop).
-The practical limit to the number of clients that can connect is set by the speed of the host machine....but there's
-nothing stopping you using another one on the local network :-)  Orbuculum can optionally call out to `orbtrace` when a
-probe first connects. this is typically used to set configuration parameters for the problem. For example, if you've got an
-orbtrace mini and you want to switch on power to your target and configure it for Manchester SWO, a suitable command would be;
-
-```$ orbuculum --monitor 1000 --orbtrace '-p vtref,3.3 -e vtref,on'```
-
-...arranging `orbtrace` to get called from `orbuculum` means the probe will be re-initialised if it gets disconnected at any time.
-Note that the `--orbtrace` bit is providing options through to
-the `orbtrace` application, so you need to look at the command line options for that to make sensible selections.
-
-Information about `orbuculum` command line options can be found with the -h
-option.  Orbuculum itself is specifically designed to be 'hardy' to probe and
-target disconnects and restarts (y'know, like you get in the real
-world). In general the other programs in the suite will stay alive while
-`orbuculum` itself is available.  The intention is to give you useful information whenever it can be
-obtained.  Orbuculum does _not_ require gdb to be running, but you may need a
-gdb session to start the output.  BMP needs traceswo to be turned on
-at the command line before it capture data from the SWO pin, for example.
-
-Its worth a quick word about how the orbuculum mux interacts with clients. Pretty obviously, clients need to keep
-up with the flow of data from a probe. For the case that a client doesn't then it will be disconnected. It's then
-free to reconnect again.  When reading from a file (and we don't have the same timing constraints as we do when
-talking to a probe) then a slow client will be accomodated by slowing down the entire flow and waiting for the client
-to catch up. The easiest way to see this in action is to pause a client (e.g. `CTRL-Z` on an orbcat session)...you will
-see orbuculum's data transfer go to zero. When you re-start the client (e.g. `fg` to bring it back into the foreground)
-then it will carry on from where it left off and no client will lose data.
-
-Command Line Options
-====================
-
-For `orbuculum`, the specific command line options of note are;
-
- `-a, --serial-speed: [serialSpeed]`: Use serial port and set device speed.
-
- `-E, --eof`: When reading from file, ignore eof.
-
- `-f, --input-file [filename]`: Take input from file rather than device.
-
- `-h, --help`: Brief help.
-
- `-l, --listen-port:   <port> for incoming ORBFLOW connections (defaults to 3402). Legacy port always starts +41 away from this (i.e. 3443 by default).
-
- `-m, --monitor`: Monitor interval (in ms) for reporting on state of the link. If baudrate is specified (using `-a`) and is greater than 100bps then the percentage link occupancy is also reported. Minimum of 500ms.
-
- `-n, --serial-number`: Set a specific serial number for the ORBTrace or BMP device to connect to. Any unambigious sequence is sufficient. Ignored for other probe types.
-
-  `-o, --output-file [filename]`: Record trace data locally. This is unfettered data directly from the source device (with a 16 byte magic header). This can be useful for replay purposes or other tool testing.
-
-  `-O "<options>"`: Run orbtrace on each detected connection of a probe, with the specified options.
-
-  `-p, --serial-port [serialPort]`: to use. If not specified then the program defaults to Blackmagic probe.
-
-  `-P, --pace [microseconds>]`: delay in block of data transmission to clients. Used when source is a file, ignored otherwise.
-
-  `-s, --server [address]:[port]`: Set address for explicit TCP Source connection, (default none:2332).
-
-  `-T, --tpiu`: Remove TPIU formatting from incoming data stream. TPIU is removed from tag 1 when source is an ORBTrace mini 1.4.0 or higher and a warning is printed.
-
-  `-t, --tag x,y,...`: List of streams to decode (and onward route) from the probe (low stream numbers are TPIU channels). *By default only stream 1 (ITM) is routed over legacy protocol, add additional streams via this command*
-
-Orbzmq
-------
-`orbzmq` is utility that connects to orbuculum over the network and outputs data from various ITM HW and SW channels that it finds. This output is sent over a [ZeroMQ](https://zeromq.org/) PUBLISH socket bound to the specified URL. Each published message is composed of two parts: **topic** and **payload**. Topic can be used by consumers to filter incoming messages, payload contains actual message data - for SW channels formatted or raw data and predefined format for HW channels.
-
-A typical command line would be like:
-
-```> orbzmq -l tcp://localhost:1234 -c 0,text,%c -c 1,raw, -c 2,formatted,"Value: 0x%08X\n" -e AWP,OFS,PC -v 1```
-
-`orbzmq` will create a ZeroMQ socket bound to address `tcp://*:3442` (which means, all interfaces, tcp port 3442) and publish messages with topics: `text`, `raw`, `formatted`, `hweventAWP`, `hweventOFS` and `hweventPC`.
-
-A simple python client can receive messsages in the following way:
-```python
-import zmq
-
-
-ctx = zmq.Context()
-sock = ctx.socket(zmq.SUB)
-sock.connect('tcp://localhost:3442')
-sock.setsockopt(zmq.SUBSCRIBE, b'raw')
-sock.setsockopt(zmq.SUBSCRIBE, b'formatted')
-sock.setsockopt(zmq.SUBSCRIBE, b'hwevent') # subscribe to all hwevents
-
-while True:
-    [topic, msg] = sock.recv_multipart()
-    if topic == b'raw':
-        decoded = int.from_bytes(msg, byteorder='little')
-        print(f'Raw: 0x{decoded:08X}')
-    elif topic == b'formatted':
-        print(msg.decode('ascii'),end="")
-    elif topic.startswith(b'hwevent'):
-        print(f'HWEvent: {topic} Msg: {msg}')
-```
-
-Command line options are:
-
- `-c, --channel [Topic],[Name],[Format]`:      of channel to populate (repeat per channel)
-
- `-e, --hwevent [event1],[event2]`:      Comma-separated list of published hwevents (Use `all` to include all hwevents)
-
- `-E, --eof`:          Terminate when the file/socket ends/is closed, or attempt to wait for more / reconnect
-
- `-f, --input-file [filename]`:   Take input from specified file
-
- `-h, --help`:         This help
-
- `-n, --itm-sync`:     Enforce sync requirement for ITM (i.e. ITM needsd to issue syncs)
-
- `-s, --server [server]:[port]`:       to connect to
-
- `-t, --tag [numberl]`:         Specify tag to decode (normally 1)
-
- `-v, --verbose [level]`:      Verbose mode 0(errors)..3(debug)
-
- `-V, --version`:      Print version and exit
-
- `-z, --zbind [url]`:         ZeroMQ bind URL
-
-Orblcd
-------
-
-orblcd lets you emulate an LCD panel on a host computer. This is useful for test and development purposes.
-Communication between the target and host occurs over two ITM channels, using a protocol defined in `orblcd_protocol.h`. You need
-to share a common version of this file between `orblcd` and your target.
-
-1, 8, 16 and 24/32 bit lcd depths are supported. 1 and 24/32 bit are well tested, but 16 and 8 need a little bit more proving. There
-is no functional difference between 24 and 32 bit operation (there is no Alpha channel, although it's trivial to add if you want it).
-
-On the target side, all that needs to be done is to tell the host the characteristics of the panel;
-
-```
-ITM_Send32(LCD_COMMAND_CHANNEL,ORBLCD_OPEN_SCREEN(XSIZE*8,YSIZE*16,ORBLCD_DEPTH_1));
-```
-
-Once the characteristics have been established, this same command will render any data received.
-
-Once the link is established, then the target simply streams data to the host;
-
-```
-ITM_Send32(LCD_DATA_CHANNEL,<data word>);
-```
-
-For 1, 8 and 16 bit lcds multiple pixels are encoded into a single 32-bit word. Any pixels left at the end of a line are discarded. If that
-doesn't suit, then use the 24/32 bit channel mode to transfer pixels.
-
-There is no limit on the amount of data that may be sent - the screen will not be rendered at the host until the next `OPEN_SCREEN` message is received. The target is free to move around the virtual lcd panel to update the contents anywhere it wishes (and new manipulation commands may be added into the shared header file `orblcd_protocol.h`).
-
-By operating in this way, even if the host connects late it will quickly establish good quality comms with the target. See
-the `vidout` example in orbmule for an example of how to use the utility for 1-bit operation, or build the `lcd_demo` application
-with the orblcd video device as output for a 24-bit example with;
-
-```
-make GRAPHIC_LIBRARY=ORBLCD
-```
-
- `-c, --channel [Number]`: of first channel in pair containing display data (channel+1 is the command channel).
-
- `-f, --input-file [filename]`: Take input from specified file.
- 
- `-h, --help`: Get help.
-
- `-n, --itm-sync`: Enforce sync requirement for ITM (i.e. ITM needsd to issue syncs).
-
- `-s, --server [Server]:[Port]`: to use.
-
- `-S, --sbcolour [Colour]`: to be used for single bit renders, ignored for other bit depths.
-
- `-t, --tag [number]`: Decode specified tag (normally 1).
-
- `-v, --verbose [level]`: Verbose mode 0(errors)..3(debug).
-
- `-V, --version`: Print version and exit.
- 
- `-z, --size [Scale(float)]`: Set relative size of output window (normally 1).
-
-
-Orbcat
-------
-
-orbcat is a simple utility that connects to orbuculum over the network and
-outputs data from various ITM HW and SW channels that it finds.  This
-output is sent to stdout so the program is very useful for providing direct
-input for other utilities.  There can be any number of instances of orbcat
-running at the same time, and they will all decode data independently as they all get
-a seperate networked data feed.  A
-typical use case for orbcat would be to act as a stdin for another program...an example
-of doing this to just replicate the data delivered over ITM Channel 0 would be
-
-`orbcat -c 0,"%c"`
-
-...note that any number of `-c` options can be entered on the command line, which
-will combine data from those individual channels into one stream. Command line
-options for orbcat are;
-
- `-c, --channel [Number],[Format]`: of channel to populate (repeat per channel) using printf
-     formatting. Note that the `Name` component is missing in this format because
-     orbcat does not create fifos. **beware not to have any extraneous spaces in this option,
-     that generally ends up not doing what you want as its interpreted as a new option.**
-
- `-C, --cpufreq [Frequency in KHz]`: Set (scaled) speed of the CPU to convert CPU timestamps into time timestamps. When
-      this option is set `-Ts` and `-Tt` will generate output in milliseconds and thousandths of a millisecond
-      for an effective resolution of 1us, provided your target has been configured to generate timestamps. **Note
-      the frequency you set should be scaled according to the setting in the ITM Control register (/1, /4,
-      /16 or /64).**
-
- `-E, --eof`: When reading from file, terminate when file exhausts, rather than waiting for more data to arrive.
-
- `-f, --input-file [filename]`: Take input from specified file (CTRL-C to abort from this).
-
- `-g, --trigger [char]:` Character to use to trigger timestamp generation. Default is newline. Target character is
-     removed from the output stream and replaced with a newline followed by a timestamp in the format specified
-     by `-Tx`. Control characters (e.g. newline \\n or tab \\t) can be specified as the trigger.
-    
- `-h, --help`: Brief help.
-
- `-n, --itm-sync`: Enforce sync requirement for ITM (i.e. ITM needsd to issue syncs)
-
- `-s --server [server]:[port]`: to connect to. Defaults to `localhost:3443` to connect to the orbuculum daemon. Use `localhost:2332` to connect to a Segger J-Link, or whatever other combination applies to your source.
-
- `-t, --tag [number]`: Specify tag to decode.
-
- `-T, --timestamp [a|r|d|s|t]`: Add absolute, relative (to session start), delta, system timestamp or system timestamp delta to output. Note that
-    system timestamp and system timestamp delta are only available if your target is generating timestamps, otherwise they will read back
-    as zero. A timestamp is generated on reception of the first character following the trigger char (Set with `-gx`). This means that even if the
-    output is lengthy it is timestamped from when it started.
-
- `-v, --verbose [x]`: Verbose mode level 0..3.
-
- `-w, --window [string]`: Title for on-screen window.
-
- `-x, --exceptions`: Include exception information in output, in time order
- 
-Orbtop
-------
-
-Orbtop connects to orbuculum over the network and
-samples the Program Counter to identify where the program is spending its time. By default
-it will update its statistical output once per second. For code that matches to a function
-the the source file it will totalise all of the samples to tell you how much time is being
-spent in that function.  Any samples that do not match to an identifiable function are
-reported as 'Unknown'.
-
-As with Orbcat there can be any number of instances of orbtop running at the same time,
-which might be useful to perform sampling over different time horizons. A typical invocation
-line for orbtop would be;
-
-`orbtop -e ~/Develop/STM32F103-skel/ofiles/firmware.elf`
-
-...the pointer to the elf file is always needed for orbtop to be able to recover symbols from.
-
-One useful command line option for orbtop (and indeed, for the majority of the rest of the
-suite) is `-s localhost:2332`, which will connect directly to any source you might have exporting
-SWO data on its TCP its port, with no requirement for the orbuculum multiplexer in the way. If
-you set the source explicitly, you also need to set the protocol explicitly using `-p`.
-
-Command line options for orbtop are;
-
- `-c, --cut-after [num]`: Cut screen output after number of lines.
-
- `-d, --del-prefix [DeleteMaterial]`: to take off front of filenames (for pretty printing).
-
- `-D, --no-demangle`: Switch off C++ symbol demangling (on by default).
-
- `-e, --elf-file`: Set elf file for recovery of program symbols. This will be monitored and reloaded if it changes.
-
- `-E, --exceptions`: Include exception (interrupt) measurements.
-
- `-f, --input-file [Filename]`: Take input from specified file
-
- `-g, --record-file [LogFile]`: Append historic records to specified file on an ongoing basis.
-
- `-h, --help`: Brief help.
-
- `-I, --interval [Interval]`: Set integration and display interval in milliseconds (defaults to 1000 ms)
-
- `-j, --json-file [filename]`: Output to file in JSON format (or screen if <filename> is '-')
-
- `-l, --agg-lines`: Aggregate per line rather than per function
-
- `-n, --itm-sync`: Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)
-
- `-o, --output-file [filename]`: Set file to be used for output history
-
- `-O, --objdump-opts [opts]`: Set options to pass directly to objdump
-
- `-p, --protocol [OFLOW|ITM]`: Protocol to communicate. Must be set explicitly if -s is set
-
- `-P, --pace <microseconds>`: Delay in block of data transmission to clients
-
- `-r, --routines <routines>`: Number of lines to record in history file
-
- `-R, --report-file [filename]`: Report filenames as part of function discriminator
-
- `-s, --server [server]:[port]`: to connect to. Defaults to localhost:3443
-
- `-t, --tag [number]`: Specify tag to decode. Defaults to 1.
-
- `-v, --verbose [x]`: Verbosity level 0..3.
-
-It is worth a few notes about interrupt measurements. orbtop can provide information about the number of
-times an interrupt is called, what its maximum nesting is, how many 'execution ticks' it's active for
-and what the spread is of those. Here's a typical combination output for a simple system;
+As with `orbcat` any number of instances can run at once, which can be useful for sampling over different time
+horizons. How to set the target up for it, and what the output looks like, is in
+[7.3](#73-finding-where-the-time-goes).
+
+| Option                  | Argument      | Meaning                                                              |
+|-------------------------|---------------|----------------------------------------------------------------------|
+| `-c`, `--cut-after`     | number        | Cut the screen output after this many lines                          |
+| `-d`, `--del-prefix`    | text          | Text to take off the front of filenames, for pretty printing         |
+| `-D`, `--no-demangle`   |               | Switch off C++ symbol demangling                                     |
+| `-e`, `--elf-file`      | filename      | ELF file for the program symbols. It is watched, and read again if it changes |
+| `-E`, `--exceptions`    |               | Include exception (interrupt) measurements                           |
+| `-g`, `--record-file`   | filename      | Append historic records to this file                                 |
+| `-I`, `--interval`      | milliseconds  | Integration and display interval (default 1000)                      |
+| `-j`, `--json-file`     | filename      | Output in JSON, to the file or to the screen if the name is `-`      |
+| `-l`, `--agg-lines`     |               | Aggregate for each line and not for each function                    |
+| `-o`, `--output-file`   | filename      | File for the live output that the graphs are made from               |
+| `-O`, `--objdump-opts`  | options       | Options to pass directly to objdump                                  |
+| `-P`, `--pace`          | microseconds  | Delay between blocks of data when reading from a file                |
+| `-r`, `--routines`      | number        | Routines to record in the live file (default 8)                      |
+| `-R`, `--report-files`  |               | Report filenames as part of the function discriminator               |
+
+The `OBJDUMP` environment variable names a non-standard objdump binary to use.
+
+### Interrupt measurements
+
+With `-E`, `orbtop` reports how many times each interrupt was called, its maximum nesting, how many 'execution ticks'
+it was active for, and the spread of those;
 
 ```
  98.25%     1911 ** SLEEPING **
@@ -746,212 +578,332 @@ and what the spread is of those. Here's a typical combination output for a simpl
 [--TH] Interval = 1002ms / 7966664 (~7950 Ticks/ms)
 ```
 
-The top half of this display is the typical 'top' output, the bottom half is a table of
-active interrupts that have been monitored in the interval. Note that outputs are
-given in terms of 'ticks', and the number of cpu cycles that correspond to a tick
-is set by `ITMTSPrescale`. You will also need to set `dwtTraceException` and
-`ITMTSEna` to be able to use this output mode. Note that if the debug channel is over-full
-then these are the first data the target will discard and the information presented on this
-panel cannot be trusted. This is indicated by a 'V' in the first column of the flags display.
+The top half is the usual 'top' output. The bottom half is a table of the interrupts that were active in the
+interval. The following are needed for it;
 
-Orbmortem
----------
+* `ITMTSPrescale` sets how many processor cycles there are to a tick.
+* `dwtTraceException` and `ITMTSEna` have to be set.
 
-To use orbmortem you must be using a parallel trace source such as ORBTrace Mini, and it must be
-configured to stream parallel trace info (clue; the `startETM` option). Orbmortem is not thoroughly
-tested and contributions on solidifying it are welcome.
+> **Warning:** If the debug channel is over-full then these are the first data that the target discards, and the
+> table cannot be trusted. A 'V' in the first column of the flags display shows that this has happened.
 
-The command line options of note are;
+## 6.3 orbmortem
 
- `-a, --alt-addr-enc`: Don't use alternate address encoding. Select this if decodes don't seem to arrive correctly. You can discover if you need this option by using the `describeETM` command inside the debugger.
+`orbmortem` keeps the most recent instruction trace in a buffer. When the target stops, it shows the instructions
+that were executed up to that point, with their source.
 
- `-b, --buffer-len [Length]`: Set length of post-mortem buffer, in KBytes (Default 32 KBytes)
+The following are needed;
 
- `-c, --editor-cmd [command]`: Set command line for external editor ( %%f = filename, %%l = line). A few examples are;
+* A parallel trace source such as ORBTrace mini.
+* The target configured to output instruction trace (`startETM`, see [4.1](#41-from-gdb)).
+* The ELF file of the program.
 
-     * emacs; `-c emacs "+%l %f"`
-     * codium/VSCode; `-c codium  -g "%f:%l"`
-     * eclipse; `-c eclipse "%f:%l"`
+What it decodes;
 
- `-D, --no-demangle`: Switch off C++ symbol demangling
+| Trace protocol | `-P`      | Tested                                                                           |
+|----------------|-----------|----------------------------------------------------------------------------------|
+| ETMv3.5        | `ETM3.5` (default) | Against captures from a Cortex-M4, generated traces and the Arm reference decoder. See [10. Testing](#10-testing) |
+| ETMv4          | `ETM4`    | The same, with captures from a Cortex-M7                                         |
+| MTB            | `MTB`     | No such tests. Contributions on solidifying it are welcome. MTB only makes sense from a file |
 
- `-d, --del-prefix [String]`: Material to delete off front of filenames
+`orbmortem` assumes a Cortex-M target running Thumb code.
 
- `-e, --elf-file [ElfFile]`: to use for symbols and source
+### In use
 
- `-E, --eof`: When reading from file, terminate at end of file rather than waiting for further input
+Once it is running there is an indication at the lower right of the screen that it is capturing data;
 
- `-f, --input-file [filename]`: Take input from specified file rather than live from a probe (useful for ETB decode)
+| Key or event                                  | What happens                                                         |
+|-----------------------------------------------|----------------------------------------------------------------------|
+| `H`                                           | Holds the capture and decodes whatever is in the buffer              |
+| The trace stops (for example because the debugger has been entered) | It holds and decodes by itself, and shows the last instructions executed. This is the useful one |
+| Arrow keys                                    | Move around the buffer, and dive into individual source files        |
+| `?`                                           | A quick overview of the available commands                           |
 
- `-h, --help`: Provide brief help
-
- `-p, --trace-proto [protocol]`: to use, where protocols are MTB or ETM35 (default). Note that MTB only makes sense from a file.
-
- `-s, --server [Server:Port]`: to use
-
- `-t, --tag [number]`: Specify tag to decode, defaults to 2.
-
-
-Once it's running you will receive an indication at the lower right of the screen that it's capturing data. Hitting `H` will hold the capture and it will decode whatever is currently in the buffer. More usefully, if the capture stream is lost (e.g. because of debugger entry) then it will auto-hold and decode the buffer, showing you the last instructions executed. You can use the arrow keys to move around this buffer and dive into individual source files. Hit the `?` key for a quick overview of available commands.
-
-
-Reliability
-===========
-
-A whole chunk of work is constantly being done to make sure the dataflow over both the
-SWO link and parallel Trace is reliable....but it's pretty dependent on the debug
-interface itself.  The TL;DR is that if the interface _is_ reliable
-then Orbuculum will be. There are factors outside of our control
-(i.e. the USB bus you are connected to) that could potentially break the
-reliabilty but there's not too much we can do about that since the SWO
-link is unidirectional (no opportunity for re-transmits). Using ORBTrace We have transmitted
-gigabytes of date over SWO and TRACE links with no errors, which is pretty impressive
-when you consider the speeds we are talking about and the fact that there is no
-error detection or correction on the link itself.
-
-ORBTrace is capable of sustained 390Mbits/sec transfer over a clean USB link. Make sure you've got
-no hubs or contending devices on the USB bus that ORBTrace is attached to in order to reach these speeds.
-
-As one example, ORBTrace Mini was configured with a target application sending out repeated strings at maximum speed
-over a 48Mbps SWO/Manch channel for an extended period of time. They were then collated and sorted by uniqueness, as follows;
+It can also be used with no screen. A capture from a Cortex-M7 that has been recorded into a file is turned into a
+report with;
 
 ```
-$ time orbcat -c 0,"%c" | sort | uniq -c
-      1 ABCDEFGHIJKLMNOPQRST
-2385153869 ABCDEFGHIJKLMNOPQRSTUVWXYZ_*_abcdefghijklmnopqrstuvwxyz
-
-real    490m37.616s
-user    82m15.087s
-sys    11m2.847s
+$ orbmortem -P ETM4 -S 1 -e firmware.elf -f capture.oflow -E -o report.txt
 ```
 
-That is 124.4GBytes of user to user transfer, 155.5GBytes of line transfer with no errors at 5.4MBytes/sec line,
-4.32MBytes/sec user-to-user, assuming my math is holding up. If the wiring is reliable, the
-link will be.  The equivalent test on the same chip using 4 bit parallel TRACE gives a user-to-user data rate
-of around 12.5MBytes/sec...at that point you're limited by the speed the CPU can put data out onto line rather
-than the capacity of the link itself.
+### Options
 
-Using SWO in Battle
-===================
+| Option                  | Argument   | Meaning                                                                 |
+|-------------------------|------------|-------------------------------------------------------------------------|
+| `-A`, `--alt-addr-enc`  |            | Do not use the alternate address encoding (ETMv3.5 only). Select this if decodes do not seem to arrive correctly. `describeETM` in the debugger shows whether it is needed |
+| `-b`, `--buffer-len`    | length     | Length of the post-mortem buffer in KBytes (default 32)                 |
+| `-C`, `--editor-cmd`    | command    | Command line for an external editor, where `%f` is the filename and `%l` is the line |
+| `-d`, `--del-prefix`    | text       | Text to take off the front of filenames                                 |
+| `-D`, `--no-demangle`   |            | Switch off C++ symbol demangling                                        |
+| `-e`, `--elf-file`      | filename   | ELF file for symbols and source                                         |
+| `-E`, `--eof`           |            | When reading from a file, terminate at the end and do not wait for more |
+| `-o`, `--output-file`   | filename   | No screen; decode the file given with `-f`, write the report here and exit |
+| `-O`, `--objdump-opts`  | options    | Options to pass directly to objdump                                     |
+| `-P`, `--trace-proto`   | protocol   | `ETM3.5` (default), `ETM4` or `MTB`                                     |
+| `-S`, `--spec-depth`    | number     | Maximum speculation depth of an ETMv4 source, which is the value of its `TRCIDR8` register (default 0). It is needed if the source cancels trace that it has already sent, and is harmless if it does not. The Cortex-M7 that we test with reports 1 |
+| `-W`, `--wfx-branch`    |            | WFI and WFE are traced as branches (ETMv4 sources with `TRCIDR2.WFXMODE` set) |
 
-SWO gives you a number of powerful new capabilities in your debug
-arsenal. Here are a few examples....if you have more to add please
-send us an email, or go take a look at [orbcode.org](https://orbcode.org).
+Reading from a file with `-f` is also how the contents of an Embedded Trace Buffer are decoded. The `OBJDUMP`
+environment variable names a non-standard objdump binary to use.
 
-Multi-channel Debug
--------------------
+Examples of `-C` are;
 
-The easiest and most obvious use of SWO is to give you multi-channel
-debug capability. By adding multiple '-c' definitions to the orbuculum
-comand line you can create multiple fifos which will each emit data of
-interest. So, for the simple case of two distinct serial streams,
-something like the following will suffice;
+| Editor          | Option                       |
+|-----------------|------------------------------|
+| emacs           | `-C emacs "+%l %f"`          |
+| codium / VSCode | `-C codium -g "%f:%l"`       |
+| eclipse         | `-C eclipse "%f:%l"`         |
 
-`-c 0,out0,"%c" -c 1,out1,"%c"`
+## 6.4 orbzmq
 
-...this will create two fifos in your output directory, `out0` and
-`out1`, each with distinct output data.  By default the CMSIS provided
-`ITM_SendChar` routine only outputs to channel0, so you will need a
-new routine that can output to a specified channel. Something like;
+`orbzmq` publishes the data from the ITM software and hardware channels on a [ZeroMQ](https://zeromq.org/) PUBLISH
+socket. Each message has two parts;
 
-    static __INLINE uint32_t ITM_SendChar (uint32_t c, uint32_t ch)
+| Part    | Contents                                                                                      |
+|---------|-----------------------------------------------------------------------------------------------|
+| Topic   | The name given to the channel, which consumers can filter on                                  |
+| Payload | For software channels the formatted or raw data. For hardware channels a predefined format    |
+
+A typical command line is;
+
+```
+$ orbzmq -z tcp://*:3442 -c 0,text,%c -c 1,raw, -c 2,formatted,"Value: 0x%08X\n" -e AWP,OFS,PC -v 1
+```
+
+This binds a ZeroMQ socket to `tcp://*:3442` (all interfaces, TCP port 3442, which is also the default) and publishes
+messages with the topics `text`, `raw`, `formatted`, `hweventAWP`, `hweventOFS` and `hweventPC`. A simple Python
+client receives them like this;
+
+```python
+import zmq
+
+ctx = zmq.Context()
+sock = ctx.socket(zmq.SUB)
+sock.connect('tcp://localhost:3442')
+sock.setsockopt(zmq.SUBSCRIBE, b'raw')
+sock.setsockopt(zmq.SUBSCRIBE, b'formatted')
+sock.setsockopt(zmq.SUBSCRIBE, b'hwevent') # subscribe to all hwevents
+
+while True:
+    [topic, msg] = sock.recv_multipart()
+    if topic == b'raw':
+        decoded = int.from_bytes(msg, byteorder='little')
+        print(f'Raw: 0x{decoded:08X}')
+    elif topic == b'formatted':
+        print(msg.decode('ascii'),end="")
+    elif topic.startswith(b'hwevent'):
+        print(f'HWEvent: {topic} Msg: {msg}')
+```
+
+| Option               | Argument            | Meaning                                                              |
+|----------------------|---------------------|----------------------------------------------------------------------|
+| `-c`, `--channel`    | number,name,format  | Channel to publish, with its topic name and format. Repeat for each channel |
+| `-e`, `--hwevent`    | event,event,...     | Hardware events to publish                                           |
+| `-E`, `--eof`        |                     | Terminate when the file or socket ends, and do not wait to reconnect |
+| `-z`, `--zbind`      | url                 | ZeroMQ bind URL (default `tcp://*:3442`)                             |
+
+The hardware events are;
+
+| Name   | Event                  | Name   | Event                  |
+|--------|------------------------|--------|------------------------|
+| `all`  | All of them            | `TS`   | Timestamp              |
+| `EXCP` | Exception entry / exit | `PC`   | PC sampling            |
+| `DWT`  | DWT event              | `RWWT` | Read/write watchpoint  |
+| `AWP`  | Access watchpoint      | `OFS`  | Data offset            |
+
+## 6.5 orblcd
+
+`orblcd` emulates an LCD panel on the host, which is useful for test and development. The target and the host
+communicate over two ITM channels, with a protocol that is defined in `orblcd_protocol.h`. The same version of that
+file has to be used by `orblcd` and by the target.
+
+| Depth        | State                                                                                       |
+|--------------|---------------------------------------------------------------------------------------------|
+| 1 bit        | Well tested                                                                                 |
+| 8 and 16 bit | Need a little more proving                                                                  |
+| 24 / 32 bit  | Well tested. There is no functional difference between the two (there is no alpha channel, although it is trivial to add one) |
+
+On the target, the steps are;
+
+1. Tell the host the characteristics of the panel;
+
+   ```
+   ITM_Send32(LCD_COMMAND_CHANNEL,ORBLCD_OPEN_SCREEN(XSIZE*8,YSIZE*16,ORBLCD_DEPTH_1));
+   ```
+
+2. Stream the data to the host;
+
+   ```
+   ITM_Send32(LCD_DATA_CHANNEL,<data word>);
+   ```
+
+3. Send the command of step 1 again. The screen is not rendered at the host until the next `OPEN_SCREEN` message is
+   received, so this same command renders whatever data have arrived.
+
+Notes;
+
+* For 1, 8 and 16 bit panels several pixels are encoded into one 32 bit word. Any pixels left over at the end of a
+  line are discarded. If that does not suit, use the 24 / 32 bit mode.
+* There is no limit on the amount of data that can be sent. The target is free to move around the virtual panel and
+  update the contents anywhere (and new manipulation commands can be added to `orblcd_protocol.h`).
+* Because the panel is described again for every frame, a host that connects late quickly establishes good
+  communication with the target.
+
+For a 1 bit example, see `vidout` in orbmule. For a 24 bit example, build the `lcd_demo` application with the orblcd
+video device as its output;
+
+```
+make GRAPHIC_LIBRARY=ORBLCD
+```
+
+| Option               | Argument | Meaning                                                                        |
+|----------------------|----------|--------------------------------------------------------------------------------|
+| `-c`, `--channel`    | number   | First channel of the pair. It carries the display data, and the one after it carries the commands |
+| `-S`, `--sbcolour`   | colour   | Colour for single bit renders. Ignored for other depths                         |
+| `-w`, `--window`     | text     | Title for the output window                                                     |
+| `-z`, `--size`       | scale    | Relative size of the output window (default 1.0)                                |
+
+## 6.6 orbdump
+
+`orbdump` writes the raw data to a file for later processing.
+
+| Option                 | Argument      | Meaning                                                              |
+|------------------------|---------------|----------------------------------------------------------------------|
+| `-l`, `--length`       | milliseconds  | How long to record for, from the point that synchronisation is achieved (default 10000) |
+| `-o`, `--output-file`  | filename      | File to write (default `/dev/stdout`)                                |
+| `-w`, `--sync-write`   |               | Write synchronously to the file after every packet                   |
+
+## 6.7 orbstat and orbprofile
+
+`orbstat` makes call graphs and profiles from ITM data. `orbprofile` makes the same things from instruction trace.
+
+> **Warning:** `orbprofile` is in development. It says so itself, when it is started.
+
+| Option                  | Argument   | Tool        | Meaning                                                       |
+|-------------------------|------------|-------------|---------------------------------------------------------------|
+| `-A`, `--alt-addr-enc`  |            | `orbprofile` | Switch off alternate address decoding                        |
+| `-d`, `--del-prefix`    | text       | Both        | Text to take off the front of filenames                       |
+| `-D`, `--no-demangle`   |            | Both        | Switch off C++ symbol demangling                              |
+| `-e`, `--elf-file`      | filename   | Both        | ELF file for symbols                                          |
+| `-E`, `--eof`           |            | Both        | When reading from a file, terminate at the end                |
+| `-g`, `--trace-chn`     | channel    | `orbstat`   | ITM channel for trace (default 30)                            |
+| `-I`, `--interval`      | milliseconds | Both      | Time to sample for                                            |
+| `-O`, `--objdump-opts`  | options    | Both        | Options to pass directly to objdump                           |
+| `-P`, `--trace-proto`   | protocol   | `orbprofile` | `ETM35` (default) or `MTB`                                   |
+| `-T`, `--all-truncate`  |            | Both        | Take the `-d` text off all references, which makes the output relative |
+| `-y`, `--graph-file`    | filename   | Both        | dotty file for structured call graph output                   |
+| `-z`, `--cache-file`    | filename   | Both        | Profile file for [KCacheGrind](https://github.com/KDE/kcachegrind) |
+
+## 6.8 orbtrace
+
+`orbtrace` configures an ORBTrace probe. It is normally called by `orbuculum`
+(see [5.2](#52-setting-the-probe-up-automatically)), but it can be run by hand.
+
+| Option                   | Argument     | Meaning                                                              |
+|--------------------------|--------------|----------------------------------------------------------------------|
+| `-a`, `--serial-speed`   | speed        | Speed to use when UART SWO is selected                               |
+| `-e`, `--power`          | channel,on   | Enable or disable power. The channel is `vtref`, `vtpwr` or `all`    |
+| `-l`, `--list`           |              | Show all of the ORBTrace devices attached to the system              |
+| `-n`, `--serial-number`  | serial       | Any part of the serial number, to pick out one ORBTrace              |
+| `-p`, `--voltage`        | channel,volts | Set a voltage. The channel is `vtref` or `vtpwr`                    |
+| `-q`, `--query`          | channel      | Read voltage and current. The channel is `vtref`, `vtpwr` or `all`   |
+| `-T`, `--trace-format`   | format       | Trace format, as below                                               |
+
+| `-T`             | Format                                        |
+|------------------|-----------------------------------------------|
+| `1`, `2`, `4`    | Parallel trace of that many bits, with TPIU decode |
+| `m`              | Manchester SWO                                |
+| `u`              | UART SWO                                      |
+| `M`              | Manchester SWO with TPIU                      |
+| `U`              | UART SWO with TPIU                            |
+
+# 7. Using trace in battle
+
+Trace adds a number of powerful capabilities to the debug arsenal. Here are a few examples. Anyone with more to add
+is asked to send us an email, or to look at [orbcode.org](https://orbcode.org).
+
+## 7.1 Several debug channels at once
+
+The easiest and most obvious use is to have several channels of debug output. The `ITM_SendChar` routine that CMSIS
+provides only writes to channel 0, so a routine that writes to a given channel is needed. Something like;
+
+    static __INLINE uint32_t ITM_SendCharOn (uint32_t channel, uint32_t ch)
     {
       if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk)  &&      /* Trace enabled */
           (ITM->TCR & ITM_TCR_ITMENA_Msk)                  &&      /* ITM enabled */
-          (ITM->TER & (1ul << c)        )                    )     /* ITM Port c enabled */
+          (ITM->TER & (1ul << channel)  )                    )     /* ITM Port enabled */
       {
-        while (ITM->PORT[c].u32 == 0);
-        ITM->PORT[c].u8 = (uint8_t) ch;
+        while (ITM->PORT[channel].u32 == 0);
+        ITM->PORT[channel].u8 = (uint8_t) ch;
       }
       return (ch);
     }
 
-Now, this works perfectly for chars, but you can also write longer
-values into the transit buffer so if, for example, you wanted to write
-32 bit values from a calculation, just update the routine to take
-int32_t and change the channel definition to be something more like
-`-c 4,calcResult,"%d"`. You'll find example routines in the orbmule/examples/simple repository.
+Each channel is then read with its own `orbcat`;
 
+```
+$ orbcat -c 0,"%c"
+$ orbcat -c 1,"%c"
+```
 
-Mixing Channels
----------------
+This works perfectly for characters, but longer values can be written into the port as well. To report 32 bit
+results from a calculation, for example, write to `ITM->PORT[channel].u32` and read the channel with something more
+like `-c 4,"%d\n"`. There are example routines in the orbmule/examples/simple repository.
 
-It gets more complicated when you want to mix output from
-individual channels together. In this circumstance you can either
-write a bit of script to merge the channels together, or you can use
-`orbcat` to do the same thing from the command line. So if, for
-example, you wanted to merge the text from channel0 with the 32 bit values
-from channel 4, an orbcat line such as this would do the job;
+## 7.2 Mixing channels
 
-`orbcat -c 0,"%c" -c 4,"\nResult=%d\n"`
+One `orbcat` can merge several channels. To merge the text from channel 0 with the 32 bit values from channel 4;
 
-...its obvious that the formatting of this buffer is completely
-dependent on the order in which data arrive from the target, so you
-might want to put some differentiators into each channel to
-keep them distinct - a typical mechanism might be to use commas to
-seperate the flows into different columns in a CSV file.
+```
+$ orbcat -c 0,"%c" -c 4,"\nResult=%d\n"
+```
 
-Multiple Simulteneous Outputs
------------------------------
+Obviously the layout of the result depends entirely on the order in which the data arrive from the target, so it is
+worth putting something into each channel to keep them distinct. A typical mechanism is to use commas, so that the
+flows go into different columns of a CSV file.
 
-Orbuculum will place fifos for any defined channels (plus the hardware event
-channel) in the specified output directory. It will simulteneously
-create a TCP server to which an arbitary number of clients can
-connect. Those clients each decode the data flow independently of
-orbuculum, so you can present the data from the target simulteneously
-in multiple formats (you might log it to a file while also processing
-it via a plot routine, for example).  You can also use the source code for orbcat or
-orbtop as the basis for creating your own specific decoders
-(and I'd really appreciate a copy to fold into this suite too please!).
+Because every client decodes its own copy of the data, the same data can be presented in several ways at once; logged
+to a file while also being plotted, for example. The source of `orbcat` or `orbtop` is a good base for a decoder of
+one's own (and I would really appreciate a copy to fold into this suite too, please).
 
-Using Orbtop
-------------
-Orbtop is an example client to orbuculum which processes the PC
-sampling information to identify what routines are running at any
-point in time.  This is essential information to understand what your
-target is actually doing and once you've got this data you'll find you
-become addicted to it! Just running orbtop with the details of your
-target binary is enough for orbtop to
-do its magic (along with information about the configuration of the
-incoming SWO stream, of course);
+## 7.3 Finding where the time goes
 
-`orbtop -t -i 9 -a -e firmware.elf`
+[`orbtop`](#62-orbtop) turns the Program Counter samples into a list of what routines are running. This is essential
+information for understanding what the target is actually doing, and it is addictive once it is available. Running
+`orbtop` with the ELF file of the target is enough;
 
-orbtop can aggregate per function or per program line. By default it aggregates
-per function but to work per-line just add the `-l` option...usually that gives you
-too much information though.
+```
+$ orbtop -e firmware.elf
+```
 
-The amount (and indeed, presence) of sample data is set by a number of
-configuration options. These can be set from program code, but it's
-more flexible to set them from gdb. The main ones are;
+By default it aggregates for each function. `-l` makes it aggregate for each line of the program, which is usually
+too much information.
 
-* `dwtSamplePC` : Enable or disable Program Counter sample generation
-* `dwtPostTap` : Set the count rate for the PC interval counter at
-either bit 6 or bit 10 of the main CPU clock.
-* `dwtPostInit` : set the initial value for the PC interval counter
-(this defines when the first sample is taken....you've got to be
-pretty precise if this is important to you!).
-* `dwtPostReset` : Set the reload value for the PC Interval Counter
-(higher values = slower counting).
-* `dwtCycEna` : Enable the cycle counter input (i.e. switch the whole
-thing on). You won't get far without this set!
+How many samples there are, and indeed whether there are any, is set by these gdb macros (see
+[4.1](#41-from-gdb)). They can be set from the program too, but gdb is more flexible;
 
-The maximum speed at which you can generate samples is defined by the
-speed of your SWO connection but, with a 72MHz CPU, the slowest
-settings (`dwtPostTap 1` and `dwtPostReset 15`) still generate about
-4000 samples per second, so you will get useful information at that
-level of resolution. There is a risk that you could miss frequent, but
-short, routines if you're running too slow, so do vary the speeds to
-make sure you get consistent results...on the other hand running too
-fast will lead to flooding the SWO and potentially missing other
-important data such as channel output.  You do not need to restart
-orbuculum or orbtop in order to change the parameters in gdb - just
-CTRL-C, change, and restart. With a setting of `dwtPostReset 1` there
-are no overflows when using a async interface at 2.25Mbps, which equates
-to 35200 Program Counter samples per second.
+| Macro          | What it sets                                                                            |
+|----------------|-----------------------------------------------------------------------------------------|
+| `dwtSamplePC`  | Enables or disables Program Counter samples                                             |
+| `dwtPostTap`   | The count rate of the sample interval counter; bit 6 or bit 10 of the main processor clock |
+| `dwtPostInit`  | The initial value of the sample interval counter. This defines when the first sample is taken, which has to be pretty precise if it matters |
+| `dwtPostReset` | The reload value of the sample interval counter. Higher values count more slowly        |
+| `dwtCycEna`    | Enables the cycle counter, which switches the whole thing on. Not much happens without it |
 
-Here's a typical example of orbtop output for a Skeleton application based
-on FreeRTOS with USB over Serial (CDC) support. This table is updated once per second;
+`orbuculum` and `orbtop` do not have to be restarted to change these; `CTRL-C` in gdb, change, and continue.
+
+How fast to sample is a trade-off;
+
+| Setting, on a 72 MHz processor                              | Samples a second | Result                                 |
+|-------------------------------------------------------------|------------------|----------------------------------------|
+| `dwtPostTap 1`, `dwtPostReset 15` (the slowest)             | About 4000       | Useful information, but frequent and short routines can be missed |
+| `dwtPostReset 1`                                            | 35200            | No overflows on a UART SWO link at 2.25 Mbps |
+| Too fast for the link                                       |                  | The link floods, and other data such as channel output can be lost |
+
+The rate should be varied until the results are consistent.
+
+This is typical output, for a skeleton application based on FreeRTOS with USB serial (CDC) support. It is updated
+once a second;
 
      97.90%     4308 ** Sleeping **
       1.25%       55 USB_LP_CAN1_RX0_IRQHandler
@@ -973,19 +925,25 @@ on FreeRTOS with USB over Serial (CDC) support. This table is updated once per s
     -----------------
                 4400 Samples
 
-orbtop can also generate graph output. You will find utilities to support this for
-gnuplot in the `Support` directory.  Just start orbtop with the option `-o <filename>`
-to generate the output data and then run `Support/orbtop_plot` to generate the output.
-By default it generates pdf graphs once per second, but that's easily changed.
+`orbtop` can also make graphs, with the gnuplot support in `Support/orbplot`. Start `orbtop` with `-o <filename>` to
+write the data, and run `Support/orbplot/orbtop_plot` to make the graphs. By default it makes PDF graphs once a
+second, which is easily changed.
 
-Dogfood
-=======
+## 7.4 Dogfood
 
-Orbuculum was pointed at a a BMP instance (running on a 72MHz
-STM32F103C8) both with and without SWO running in asynchronous mode at
-2.25Mbps.
+We pointed `orbtop` at a Black Magic Probe (running on a 72 MHz STM32F103C8), with and without it carrying UART SWO
+at 2.25 Mbps;
 
-Firstly, without SWO;
+| Case        | Samples in the interval | What changes                                                              |
+|-------------|-------------------------|---------------------------------------------------------------------------|
+| Without SWO | 4399                    |                                                                           |
+| With SWO    | 17594                   | `dma1_channel5_isr` appears at 4.72 %, and `trace_buf_drain` at 0.17 %    |
+
+Note that the sample rate had to be increased in the second case for the effect to be seen at all. When it was taken
+the target was sending nearly 18000 Program Counter samples a second, in TPIU frames.
+
+<details>
+<summary>Without SWO</summary>
 
      26.96%     1186 gdb_if_update_buf
      23.23%     1022 stm32f103_ep_read_packet
@@ -1006,12 +964,10 @@ Firstly, without SWO;
     -----------------
                 4399 Samples
 
-...and then, with SWO running (note that in this second case the
-sample frequency had to be increased to be able to see the impact,
-which is reflected in `dma1_channel5_isr` and to a much lesser degree
-in `trace_buf_drain`). When this trace was taken the target
-was emitting nearly 18000 PC samples per second, encoded in TPIU
-frames.
+</details>
+
+<details>
+<summary>With SWO</summary>
 
      18.17%     3198 stm32f103_ep_read_packet
      17.35%     3054 gdb_if_getchar_to
@@ -1038,77 +994,233 @@ frames.
       0.01%        2 swdptap_bit_in
       0.01%        2 swdptap_bit_out
       0.01%        2 _gpio_set
-      (Anthing < 0.01% removed)
+      (Anything < 0.01% removed)
     -----------------
                17594 Samples
 
-Using orbuculum with other info Sources
-=======================================
+</details>
 
-As Karl Palsson pointed out in Issue #4 on github, all of the support tools just need a stream
-of 'clean' trace data. Normally that is provided by the network connection that orbuculum exports, but you
-can also use something like netcat to generate the stream for orbuculum or its clients.
-For example, from a file that is written to via something like openocd;
+# 8. Other sources of trace
+
+As Karl Palsson pointed out in Issue #4, all that the tools need is a stream of 'clean' trace data. Normally that is
+the network connection that `orbuculum` serves, but anything that provides such a stream on a TCP port will do. Point
+`orbuculum` at it with `-s`, or a client with `-s` and `-p`.
+
+A file that something else is writing can be turned into such a stream with netcat;
 
     > tail -f swo.dump.log | nc -v -v -l 9999 -k
 
-and then;
+## 8.1 OpenOCD
 
-    > ./ofiles/orbuculum -g 9999 -b md/ -c 0,text,"%c"
+Taylorh140 made some good notes about getting OpenOCD working with the suite on an STM32F429 target. They are
+repeated here.
 
-However, that's probably over-complicated now...just use the orbuculum -s option to hook to any source that
-is pumping out clean SWO data. This information is just left here to show the flexibilities you have got available.
+OpenOCD has a directory of scripts that it uses for connecting, typically `..../share/scripts`. One line has to be
+added to the script for the board or chip in use. Steps are;
 
+1. Add the `tpiu config` line to the configuration file. This one opens a TCP server on port 3443 and says that the
+   processor clock is 168 MHz;
 
-Windows: concurrent debug and Orbuculum usage with Orbtrace
-===========================================================
+   ```
+   source [find interface/stlink.cfg]
+   transport select hla_swd
+   set WORKAREASIZE 0x20000
+   source [find target/stm32f4x.cfg]
+   reset_config srst_only
 
-Due to issue in Libusb (https://github.com/libusb/libusb/issues/1177 and https://github.com/libusb/libusb/pull/1181) running orbuculum or OpenOCD (or any other tool using libusb to access CMSIS-DAP) will claim exclusively entrie Orbtrace device preventing other application from running (e.g. while orbuculum is running OpenOCD will fail to find debug probe). Some debug software might be able to fallback to HID interface of CMSIS-DAP, however this will be much slower than "proper" USB Bulk interface.
+   tpiu config internal :3443 uart off 168000000
+   ```
 
-In order to ease pain of this issue, Orbuculum distribution for Windows built on Github (https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml?query=branch%3Amain) is built with patched libusb. While this alone might not be enough for debug applications to work properly (with USB build interface) at least Orbuculum itselt will not act hostile to other applications. In order to get debug application working with patched libusb there are two options:
-* Rebuild application with patched libusb (https://github.com/Novakov/libusb/tree/winusb-lazy-create-file) - harder to do but have the greatest chance of success
-* Replace `libusb-1.0.dll` bundled with debug application in use with `libusb-1.0.dll` from Orbuculum distribution - easier to do but might not work with all applications.
+2. Start OpenOCD with `openocd -f <config_file>`. A line like `Info : DEPRECIATED 'tpiu config'` may be seen, and
+   should be fine.
 
-The later approach (file replacement) works fine for PyOCD (replace `libusb-1.0.dll` file in `<venv>/Lib/site-packages/libusb_package`) and fails to work with xPack OpenOCD (due to the way `libftdi.dll` is built).
+3. Connect a client directly to OpenOCD;
 
-Please report both success (this will increase chances of merging patch to upstream libusb) and failures (so we will be able to identify and fix issues introduced by patch) with this approach.
+   ```
+   > orbcat -s localhost:3443 -p ITM -c 0,"%c"
+   ABCDEFGHIJKLMNOPQRSTUVWXYZ
+   ABCDEFGHIJKLMNOPQRSTUVWXYZ
+   ABCDEFGHIJKL...
+   ```
 
-Notes on using orbuculum with openocd
-=====================================
+If this does not work, the things to try are;
 
-Taylorh140 made some good notes about getting openocd working with orbuculum on a STM32F429 target.
-They are repeated here;
+* Make sure that the device is connected.
+* Make sure that it is powered on.
+* Make sure that there are no typos in the `.cfg` file.
+* Make sure that the application is running (`c` in gdb).
+* Get help from the OpenOCD or Orbuculum Discord servers.
 
-Openocd has a directory of scripts it uses for connecting. These are typically located in the
-`..../share/scripts` folder so if you're connecting to a particular board or chip using one of
-these you need to add a line to it to it. A typical file with line to open a tcp server listening to port 3443
-and let the SWV know that the cpu clock rate is 168Mhz would be;
+# 9. Reliability and speed
+
+The short version is that if the probe _is_ reliable then Orbuculum is.
+
+A whole chunk of work is constantly being done to make sure that the flow of data over both SWO and parallel trace is
+reliable, but it depends heavily on the probe itself. There are factors outside our control (the USB bus that the
+probe is connected to, for one) which could break it, and there is not much that can be done about those; the link
+is one way, so there is no opportunity to send anything again, and there is no error detection or correction on the
+link itself.
+
+With that said, using ORBTrace we have sent gigabytes of data over SWO and parallel trace links with no errors, which
+is pretty impressive given the speeds involved.
+
+| Measurement                                            | Result                                                |
+|--------------------------------------------------------|-------------------------------------------------------|
+| ORBTrace, sustained transfer over a clean USB link     | 390 Mbits/sec                                         |
+| 48 Mbps Manchester SWO, on the line                    | 5.4 MBytes/sec                                        |
+| 48 Mbps Manchester SWO, user to user                   | 4.32 MBytes/sec                                       |
+| 4 bit parallel trace on the same chip, user to user    | About 12.5 MBytes/sec. At this point the limit is how fast the processor can put data out, and not the capacity of the link |
+
+> **Warning:** To reach these speeds there must be no hubs, and no devices contending for the bus, on the USB bus
+> that the ORBTrace is attached to.
+
+The SWO figures are from one test. An ORBTrace mini was set up with a target that sent repeated strings at maximum
+speed over a 48 Mbps Manchester SWO link for an extended period. The strings were then collected and counted by
+uniqueness;
 
 ```
-source [find interface/stlink.cfg]
-transport select hla_swd
-set WORKAREASIZE 0x20000
-source [find target/stm32f4x.cfg]
-reset_config srst_only
+$ time orbcat -c 0,"%c" | sort | uniq -c
+      1 ABCDEFGHIJKLMNOPQRST
+2385153869 ABCDEFGHIJKLMNOPQRSTUVWXYZ_*_abcdefghijklmnopqrstuvwxyz
 
-tpiu config internal :3443 uart off 168000000
+real    490m37.616s
+user    82m15.087s
+sys    11m2.847s
 ```
 
-You can then start openocd with a command like `openocd -f <config_file>`. You might see a line
-like `Info : DEPRECIATED 'tpiu config'` but that should be ok. You should now be able to connect
-orb clients directly to openocd, something like;
+That is 124.4 GBytes of user to user transfer, and 155.5 GBytes on the line, with no errors (assuming that my maths
+is holding up). If the wiring is reliable, the link will be.
+
+# 10. Testing
+
+The tree has tests that are run with `meson test -C build`. Most of them are for [`orbmortem`](#63-orbmortem) and for
+the ETMv3.5 and ETMv4 trace decoders that it sits on, and none of them need hardware. An ordinary build runs 42 tests
+in a couple of minutes.
+
+What each test checks, where the reference results come from and how new captures are made are all described in
+[Tests/orbmortem/README.md](Tests/orbmortem/README.md).
+
+## 10.1 What Continuous Integration runs
+
+Continuous Integration runs `Tests/orbmortem/ci.sh` for every push and pull request
+(`.github/workflows/test.yml`). The same script can be run by hand before a change is sent in;
 
 ```
-> orbcat -s localhost:3443 -c0,"%c"
-ABCDEFGHIJKLMNOPQRSTUVWXYZ
-ABCDEFGHIJKLMNOPQRSTUVWXYZ
-ABCDEFGHIJKL...etc
+$ Tests/orbmortem/ci.sh
 ```
 
-Things to try if this doesn't work;
+```mermaid
+flowchart TD
+    S["Tests/orbmortem/ci.sh"] --> F["Build 'full'<br/>with the reference decoder"]
+    S --> Z["Build 'sanitize'<br/>with the address and undefined<br/>behaviour sanitizers"]
+    W[("OpenCSD, pinned in<br/>ci.sh")] -. "downloaded, checked against<br/>its hash and built" .-> F
+    F --> FT["Every test, with all of the<br/>generated traces (about 175,000)"]
+    H["Target and ORBTrace probe<br/>(only with --hardware)"] -.-> FT
+    Z --> ZT["What a plain 'meson test' does"]
+    FT --> R{"Did everything pass?"}
+    ZT --> R
+    R -- yes --> OK["Exit code 0"]
+    R -- no --> BAD["Exit code not 0"]
+```
 
-* make sure your device is connected
-* make sure its powered on
-* make sure there is no typo's in the .cfg file.
-* make sure your application is running ('c' in gdb)
-* get help from the openocd or orbuculum discord servers
+| Build      | What is run                                                                                         |
+|------------|-----------------------------------------------------------------------------------------------------|
+| `full`     | Every test, with all of the generated traces (about 175,000), and the result checked against the Arm reference decoder |
+| `sanitize` | What a plain `meson test` does, with the address and undefined behaviour sanitizers on                |
+
+Both builds are made under `build-ci/`, and the logs are left in `build-ci/<build>/meson-logs`. All of it, from
+nothing, takes under three minutes on a 32 processor machine.
+
+| Option                | Meaning                                                                                    |
+|-----------------------|--------------------------------------------------------------------------------------------|
+| `--quick`             | Decode a few thousand generated traces and not all of them                                 |
+| `--no-reference`      | Leave the reference decoder out. Nothing is then downloaded                                |
+| `--no-sanitize`       | Leave the second build out                                                                 |
+| `--keep`              | Use the builds that are already there, and do not start again                              |
+| `--hardware=<target>` | Also run the tests that need a target (see [10.3](#103-tests-on-hardware))                 |
+
+## 10.2 The reference decoder
+
+The reference decoder is [OpenCSD](https://github.com/Linaro/OpenCSD). It is used by the tests as an independent check
+and by nothing else, so it is not needed to build or to use the suite, and the build does not download it. `ci.sh` does; it
+fetches the release that is pinned at the top of the script, checks it against the hash that is there, builds it and
+leaves it in `build-ci/opencsd` for the next run. Set `OPENCSD_DIR` to use one that is already installed (1.9.0 or
+later) in place of that.
+
+## 10.3 Tests on hardware
+
+The tests on hardware run the test program on a real target and check what `orbmortem` makes of the trace. They need
+a target connected through an ORBTrace probe;
+
+| `--hardware=` | Target     | Processor  | Trace protocol |
+|---------------|------------|------------|----------------|
+| `f730`        | STM32F730  | Cortex-M7  | ETMv4          |
+| `f427`        | STM32F427  | Cortex-M4  | ETMv3.5        |
+
+They are skipped, not failed, if there is no probe.
+
+> **Warning:** The Continuous Integration service cannot run these. A change to the trace decoders or to `orbmortem`
+> should have `Tests/orbmortem/ci.sh --hardware=<target>` run against it on a machine that has a target, for each of
+> the two if possible.
+
+## 10.4 The same from meson
+
+The same things are available from meson directly, for a build that is already set up;
+
+| Option                                         | Meaning                                                           |
+|------------------------------------------------|-------------------------------------------------------------------|
+| `-Dorbmortem_tests=quick\|full\|sample`        | How many generated traces are decoded (default `quick`)           |
+| `-Dreference_decoder=auto\|enabled\|disabled`  | Whether the tests use the reference decoder (default `auto`, which is only if one is found). With `enabled` the configuration fails if there is not one |
+| `-Dreference_decoder_dir=<directory>`          | Where OpenCSD is installed, if that is not where the compiler looks. `ci.sh` sets this |
+| `-Dorbmortem_hardware=<target>,...`            | Targets that are connected, for which `meson test --suite hardware` then runs the tests on hardware |
+
+# 11. Version and status
+
+This is Orbuculum V2.3.0. Bugfixes for 2.3.x are done in this branch. Development is generally done in feature
+branches and folded into main as those features mature.
+
+Version 2.3.0 builds on 2.2.0. What it adds is;
+
+* ETMv4 decode in `orbmortem`, including sources that speculate, and a reworked ETMv3.5 decode.
+* A test suite for `orbmortem` and the trace decoders, which Continuous Integration runs (see
+  [10. Testing](#10-testing)).
+* A mode of `orbmortem` with no screen, which writes a report to a file (`-o`).
+* Reading of the voltage and current of `vtref` and `vtpwr` by `orbtrace` (`-q`).
+* Timestamps from the target to a resolution of a tenth of a microsecond.
+* ITM rollover counters in `orbtop`, and pacing when it reads directly from a file.
+* STM32 Cortex-M33 support (tested on an STM32U5A5).
+* Better mapping of 8 bit colour to 24 bit in `orblcd`, and messages shorter than a word.
+* Better demangling of C++ names.
+
+> **Warning:** Every client now stops with an error if `-s` is given without `-p`. Before this version all but
+> `orbtop` assumed the legacy protocol in that case. A script that uses `-s` has to have `-p ITM` (or `-p ETM` for
+> `orbmortem` and `orbprofile`) added to it.
+
+Version 2.2.0 moved the suite from the legacy protocol to orbflow (see
+[2.4](#24-orbflow-and-the-legacy-protocol)). For the full benefit of that, use ORBTrace mini version 1.4.0 or higher.
+The suite works with earlier versions, but without TPIU removal in the probe and without the improved protocol from
+the probe to the host.
+
+The code is in daily use, and small issues are patched as they are found. Any bug in a release version is treated as
+a high priority issue. Functional enhancements are folded in as time permits. Progress is currently reasonably rapid,
+and patches are always welcome. The full list of changes is in [CHANGES.md](CHANGES.md).
+
+# 12. Abbreviations
+
+| Abbreviation | Meaning                                                                                        |
+|--------------|------------------------------------------------------------------------------------------------|
+| BMP          | Black Magic Probe, a debug probe                                                               |
+| CMSIS        | Common Microcontroller Software Interface Standard, the Arm header files for Cortex-M          |
+| CMSIS-DAP    | The Arm debug probe protocol, carried over USB                                                 |
+| COBS         | Consistent Overhead Byte Stuffing, the framing that orbflow uses                               |
+| DWT          | Data Watchpoint and Trace unit. The source of Program Counter samples and exception trace      |
+| ELF          | Executable and Linkable Format, the file that holds the program and its symbols                |
+| ETM          | Embedded Trace Macrocell. The source of instruction trace. ETMv3.5 and ETMv4 are versions of its protocol |
+| ITM          | Instrumentation Trace Macrocell. The source of the software channels                           |
+| MTB          | Micro Trace Buffer                                                                             |
+| NRZ          | Non Return to Zero; UART encoding                                                              |
+| OFLOW        | Orbflow, as it is named in options                                                             |
+| PC           | Program Counter                                                                                |
+| RZ           | Return to Zero; Manchester encoding                                                            |
+| SWO          | Serial Wire Output, the single pin trace output                                                |
+| TPIU         | Trace Port Interface Unit, which frames trace so that several streams can share the pins       |

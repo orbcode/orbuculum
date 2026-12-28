@@ -78,12 +78,20 @@ enum TRACEchanges
     EV_CH_EVENT1,
     EV_CH_EVENT2,
     EV_CH_EVENT3,
+    EV_CH_Q,
+    EV_CH_CONDITIONAL,
+    EV_CH_COMMIT,
+    EV_CH_MISPREDICT,
+    EV_CH_BRANCH_FUTURE_FLUSH,
+    EV_CH_TRACEINFO,                     /* A Trace Info element; specDepth is the depth it gives */
+    EV_CH_SPECULATIVE,                   /* This and what follows was never confirmed by the trace source */
+    EV_CH_SPECLOST,                      /* Things from before the start of the trace were cancelled; where we are is not known */
     EV_CH_NUM_CHANGES
 };
 
 /* Flag for unknown/illegal cycle count */
-#define COUNT_UNKNOWN 0xffffffffffffffffL
-#define ADDRESS_UNKNOWN ((symbolMemaddr)-1)
+#define COUNT_UNKNOWN UINT64_MAX
+#define ADDRESS_UNKNOWN UINT64_MAX
 
 // ============================================================================
 // Messages out of the decoder
@@ -101,21 +109,38 @@ struct TRACEDecoderStats
 
 struct TRACECPUState
 {
-    uint32_t changeRecord;               /* Record of what changed since last report */
+    uint64_t changeRecord;               /* Record of what changed since last report */
 
     // Gross processor state...
     uint64_t ts;                         /* Latest timestamp */
-    symbolMemaddr addr;                  /* Latest fully computed address */
-    symbolMemaddr toAddr;                /* Address to run to in linear mode (MTB) */
-    symbolMemaddr nextAddr;              /* Next address to run from in linear mode (MTB) */
+    uint64_t timestampCount;             /* Timestamp element COUNT */
+    bool timestampCountUnknown;          /* Timestamp element COUNT is UNKNOWN */
+    uint64_t addr;                       /* Latest fully computed address */
+    uint64_t toAddr;                     /* Address to run to in linear mode (MTB) */
+    uint64_t nextAddr;                   /* Next address to run from in linear mode (MTB) */
     enum Mode addrMode;                  /* What kind of addressing are we using at the moment? */
     uint32_t contextID;                  /* Currently executing context */
-    uint8_t vmid;                        /* Current virtual machine ID */
+    uint32_t vmid;                       /* Current virtual machine ID */
     uint64_t cycleCount;                 /* Cycle Count for exact mode */
     uint16_t exception;                  /* Exception type being executed */
     uint16_t resume;                     /* Interrupt resume code */
     bool serious;                        /* True if there is a serious fault pending */
     uint64_t instCount;                  /* Number of instructions executed */
+    uint32_t p0Key;                      /* Right-hand key of the next P0 element */
+    uint32_t specDepth;                  /* Current number of speculative P0 elements */
+    uint32_t commitCount;                /* Commit elements in the latest packet */
+    uint32_t cancelCount;                /* Cancel elements in the latest packet */
+    bool mispredict;                     /* Mispredict element present */
+    bool branchFutureFlush;              /* Branch Future Flush element present */
+    bool speculative;                    /* Element was not committed by the time trace ran out (see EV_CH_SPECULATIVE) */
+    uint64_t qCount;                     /* Instructions implied by the latest Q element */
+    bool qUnknown;                       /* Q element count is UNKNOWN */
+    uint32_t condCCount;                 /* C elements in the latest conditional packet */
+    uint32_t condRCount;                 /* R elements in the latest conditional packet */
+    uint32_t condResult;                 /* Last conditional result payload */
+    uint32_t condCKey;                   /* Last C right-hand key */
+    uint32_t condRKey;                   /* Last R left-hand key */
+    bool condFlush;                      /* Conditional Flush element present */
     uint8_t exceptionLevel;              /* Current exception level */
     bool am64bit;                        /* Running in 64 bit mode */
     bool amSecure;                       /* Running in secure mode */
@@ -125,9 +150,9 @@ struct TRACECPUState
     bool isLSiP;                         /* Flag indicating this is a LSiP startup ISYNC */
     uint8_t numInstructions;             /* Number of dispatched instructions in this call */
     uint8_t watoms;                      /* Number of watoms in this step (exact timing mode only) */
-    uint8_t eatoms;                      /* Number of E (executed) atoms in this step */
-    uint8_t natoms;                      /* Number of N (non-executed) atoms in this step */
-    uint32_t disposition;                /* What happened to condition codes for each instruction? */
+    uint32_t eatoms;                     /* Number of E (executed) atoms in this step */
+    uint32_t natoms;                     /* Number of N (non-executed) atoms in this step */
+    uint64_t disposition;                /* What happened to condition codes for each instruction? */
 
     // D-Sync related
     uint8_t dsync_mark;                  /* Co-ordination mark in data flow */
@@ -163,17 +188,20 @@ struct TRACEDecoderEngine
     void ( *destroy )       ( struct TRACEDecoderEngine *e );
     bool ( *synced )        ( struct TRACEDecoderEngine *e );
     void ( *forceSync )     ( struct TRACEDecoderEngine *e, bool isSynced );
-    const char ( *name )    ( void );
+    const char *( *name )   ( void );
 
     /* Config specific to ETM3.5 */
     void ( *altAddrEncode ) ( struct TRACEDecoderEngine *e, bool using );
 };
+
+struct TRACESpeculation;
 
 struct TRACEDecoder
 
 {
     struct TRACEDecoderStats stats;    /* Record of the statistics */
     struct TRACECPUState cpu;          /* Current state of the CPU */
+    struct TRACESpeculation *spec;     /* Elements waiting to be committed or cancelled, if speculation is being resolved */
 
     enum TRACEprotocol protocol;       /* What trace protocol are we using? */
 
@@ -193,12 +221,31 @@ struct TRACECPUState *TRACECPUState( struct TRACEDecoder *i );
 bool TRACEStateChanged( struct TRACEDecoder *i, enum TRACEchanges c );
 
 const char *TRACEExceptionName( int exceptionNumber );
+const char *TRACEExceptionNameM( int exceptionNumber, char *scratch, size_t scratchLen );
+const char *TRACEExceptionNameETM4M( int exceptionNumber, char *scratch, size_t scratchLen );
 
 const char *TRACEDecodeGetProtocolName( enum TRACEprotocol protocol );
 
 void TRACEDecoderPump( struct TRACEDecoder *i, uint8_t *buf, int len, traceDecodeCB cb, void *d );
 
 void TRACEDecoderInit( struct TRACEDecoder *i, enum TRACEprotocol protocol, bool usingAltAddrEncodeSet, genericsReportCB report );
+void TRACEDecoderSetETM35Capabilities( struct TRACEDecoder *i, bool mProfile, bool cycleAccurate, uint8_t contextBytes,
+                                       bool dataAddress, bool dataValue, bool dataOnly, bool timestampGray );
+void TRACEDecoderSetETM4Capabilities( struct TRACEDecoder *i, uint8_t vmidBytes,
+                                      uint8_t timestampBits, bool commitOption,
+                                      uint32_t maxSpecDepth, uint32_t p0KeyMax,
+                                      uint32_t condKeyMax, uint32_t condSpecialKeys,
+                                      bool condPassFail );
+
+/* Speculation (ETMv4). With a maximum speculation depth (TRCIDR8.MAXSPEC) of zero, which is the default, everything */
+/* is reported as it arrives. Otherwise elements are held until the trace source commits them, those that it cancels */
+/* are never reported, and mispredicted atoms are corrected before they are. mProfile is set for ARMv6-M, ARMv7-M   */
+/* and ARMv8-M sources, where an Exception Return is something that is committed or cancelled in its own right.     */
+void TRACEDecoderSetSpeculation( struct TRACEDecoder *i, uint32_t maxSpecDepth, bool mProfile );
+
+/* Report whatever is still held when there is no more trace. Anything that was never committed is           */
+/* reported with EV_CH_SPECULATIVE set on the first such element.                                            */
+void TRACEDecoderFlush( struct TRACEDecoder *i, traceDecodeCB cb, void *d );
 // ====================================================================================================
 #ifdef __cplusplus
 }

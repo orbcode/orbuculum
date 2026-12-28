@@ -416,7 +416,7 @@ static void _printHelp( struct RunTime *r )
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
     genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise ITM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream>: Which OFLOW tag to use (normally 1)" EOL );
     genericsFPrintf( stderr, "    -T, --all-truncate: truncate -d material off all references (i.e. make output relative)" EOL );
@@ -633,10 +633,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 // ------------------------------------
         }
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ITM, not OFLOW */
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
     if ( serverExplicit && !protExplicit )
     {
-        r->options->protocol = PROT_ITM;
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
+        return false;
     }
 
     if ( ( r->options->protocol == PROT_ITM ) && !portExplicit )

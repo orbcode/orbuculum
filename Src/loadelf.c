@@ -68,7 +68,7 @@ static int _compareFunc( const void *a, const void *b )
 
 static int _matchFunc( const void *a, const void *b )
 {
-    const unsigned int key = *( uint64_t * )a;
+    const symbolMemaddr key = *( const symbolMemaddr * )a;
     const symbolMemaddr as = ( *( struct symbolFunctionStore ** )b )->lowaddr;
     const symbolMemaddr ae = ( *( struct symbolFunctionStore ** )b )->highaddr;
 
@@ -110,7 +110,7 @@ static int _compareLineMem( const void *a, const void *b )
 
 static int _matchLine( const void *a, const void *b )
 {
-    const symbolMemaddr key = *( uint64_t * )a;
+    const symbolMemaddr key = *( const symbolMemaddr * )a;
     const symbolMemaddr as = ( *( struct symbolLineStore ** )b )->lowaddr;
     const symbolMemaddr ae = ( *( struct symbolLineStore ** )b )->highaddr;
 
@@ -283,6 +283,7 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
         dwarf_srclines_from_linecontext( linecontext, &linebuf, &linecount, 0 );
         tracked_addr = 0;
         zero_start_dont_store = false;
+        int seqStart = p->nlines;
 
         /* If a line address starts at zero, or is a direct continuation of a line that started at zero, then we dispose of it */
         /* We consider any line that is within 16 bytes of the previous one to be a continuation, to allow for padding.        */
@@ -291,6 +292,28 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
             dwarf_line_is_addr_set( linebuf[i], &isset, 0 );
             dwarf_lineaddr( linebuf[i], &line_addr, 0 );
             dwarf_linebeginstatement( linebuf[i], &begin, 0 );
+
+            Dwarf_Bool endseq = 0;
+            dwarf_lineendsequence( linebuf[i], &endseq, 0 );
+
+            if ( endseq )
+            {
+                /* End of sequence rows mark the first address _after_ a block of code, with the line number of the */
+                /* code before it. Storing them would steal the first line of whatever follows on in memory, but   */
+                /* they do tell us where the lines of this block stop. Without that the last line of a block       */
+                /* would appear to cover everything up to the start of the next block, however far.                */
+                for ( int j = seqStart; j < p->nlines; j++ )
+                {
+                    if ( line_addr > p->line[j]->lowaddr )
+                    {
+                        p->line[j]->highaddr = line_addr - 1;
+                    }
+                }
+
+                seqStart = p->nlines;
+                tracked_addr = line_addr;
+                continue;
+            }
 
             if ( ( isset ) && ( line_addr == 0 ) )
             {
@@ -307,9 +330,21 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
                 dwarf_lineno( linebuf[i], &line_num, 0 );
                 dwarf_linesrc( linebuf[i], &file_name, 0 );
 
-                p->line = ( struct symbolLineStore ** )realloc( p->line, sizeof( struct symbolLineStore * ) * ( p->nlines + 1 ) );
-                struct symbolLineStore *newLine = p->line[p->nlines] = ( struct symbolLineStore * )calloc( 1, sizeof( struct symbolLineStore ) );
-                p->nlines++;
+                struct symbolLineStore *newLine;
+
+                if ( ( p->nlines > seqStart ) && ( p->line[p->nlines - 1]->lowaddr == line_addr ) )
+                {
+                    /* More than one row for the same address. The last one is the one that counts; that is how the */
+                    /* line number program is defined, and what every other consumer of it shows for the address.  */
+                    newLine = p->line[p->nlines - 1];
+                }
+                else
+                {
+                    p->line = ( struct symbolLineStore ** )realloc( p->line, sizeof( struct symbolLineStore * ) * ( p->nlines + 1 ) );
+                    newLine = p->line[p->nlines] = ( struct symbolLineStore * )calloc( 1, sizeof( struct symbolLineStore ) );
+                    p->nlines++;
+                }
+
                 newLine->startline = line_num;
                 newLine->lowaddr = line_addr;
                 newLine->isinline = true;
@@ -357,22 +392,23 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
 
     Dwarf_Off specification_offset;
     Dwarf_Die specification_die;
+    Dwarf_Die abstract_origin_die = NULL;
 
-    /* See if this is an inline die usage */
+    /* See if this is an out of line instance of an inline function, the details are with its origin if so */
     attr_tag = DW_AT_abstract_origin;
 
     if ( DW_DLV_OK == dwarf_attr( die, attr_tag, &attr_data, 0 ) )
     {
-        /* It is, so track back to the real one */
         Dwarf_Off abstract_origin_offset;
-        Dwarf_Die abstract_origin_die;
-        attr_tag = DW_AT_abstract_origin;
-        dwarf_attr( die, attr_tag, &attr_data, 0 );
-        dwarf_global_formref( attr_data, &abstract_origin_offset, 0 );
 
-        if ( DW_DLV_OK == dwarf_offdie_b( dbg, abstract_origin_offset, IS_INFO, &abstract_origin_die, 0 ) )
+        if ( ( DW_DLV_OK == dwarf_global_formref( attr_data, &abstract_origin_offset, 0 ) ) &&
+                ( DW_DLV_OK == dwarf_offdie_b( dbg, abstract_origin_offset, IS_INFO, &abstract_origin_die, 0 ) ) )
         {
             isinline = true;
+        }
+        else
+        {
+            abstract_origin_die = NULL;
         }
     }
 
@@ -384,6 +420,10 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
         h += l;
     }
 
+    /* Functions from assembly source can carry the Thumb bit in their address. It is not part of the address. */
+    l &= ~( ( Dwarf_Addr )1 );
+    h &= ~( ( Dwarf_Addr )1 );
+
     specification_die = die;
 
     /* Get the possibly mangled linkage name if it exists */
@@ -392,19 +432,41 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
         dwarf_formstring( attr_data, &manglename, 0 );
     }
 
-    if ( DW_DLV_OK != dwarf_diename( die, &name, 0 ) )
+    if ( ( DW_DLV_OK != dwarf_diename( die, &name, 0 ) ) && ( abstract_origin_die ) )
+    {
+        /* Name is with the origin, or with whatever that is a specification of (dealt with below) */
+        specification_die = abstract_origin_die;
+
+        if ( ( !manglename ) && ( DW_DLV_OK == dwarf_attr( specification_die, DW_AT_linkage_name, &attr_data, 0 ) ) )
+        {
+            dwarf_formstring( attr_data, &manglename, 0 );
+        }
+
+        if ( DW_DLV_OK != dwarf_diename( specification_die, &name, 0 ) )
+        {
+            name = NULL;
+        }
+    }
+
+    if ( !name )
     {
         /* Name will be hidden in a specification reference */
+        Dwarf_Die from = specification_die;
         attr_tag = DW_AT_specification;
 
-        if ( dwarf_attr( die, attr_tag, &attr_data, 0 ) == DW_DLV_OK )
+        if ( dwarf_attr( from, attr_tag, &attr_data, 0 ) == DW_DLV_OK )
         {
-            dwarf_attr( die, attr_tag, &attr_data, 0 );
-
-            if ( DW_DLV_OK == dwarf_global_formref( attr_data, &specification_offset, 0 ) )
+            if ( ( DW_DLV_OK == dwarf_global_formref( attr_data, &specification_offset, 0 ) ) &&
+                    ( DW_DLV_OK == dwarf_offdie_b( dbg, specification_offset, IS_INFO, &specification_die, 0 ) ) )
             {
-                dwarf_offdie_b( dbg, specification_offset, IS_INFO, &specification_die, 0 );
-                dwarf_diename( specification_die, &name, 0 );
+                if ( DW_DLV_OK != dwarf_diename( specification_die, &name, 0 ) )
+                {
+                    name = NULL;
+                }
+            }
+            else
+            {
+                specification_die = from;
             }
         }
     }
@@ -453,27 +515,43 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
 static void _processDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die, int level, int filenameN, int producerN, Dwarf_Addr cu_base_addr )
 
 {
+    /* Walk the whole of the tree from die downwards. The die itself, its siblings and all of their children */
+    /* are visited; functions can be nested inside namespaces, classes and other functions.               */
     Dwarf_Half tag;
     Dwarf_Die child;
+    Dwarf_Die cur = die;
 
-    Dwarf_Die sib = die;
-
-    while ( DW_DLV_OK == dwarf_siblingof_b( dbg, sib, IS_INFO, &sib, 0 ) )
+    while ( cur )
     {
-        dwarf_tag( sib, &tag, 0 );
-        const char *n;
-        dwarf_get_TAG_name( tag, &n );
+        Dwarf_Die next = NULL;
 
-        if ( ( tag == DW_TAG_subprogram ) || ( tag == DW_TAG_inlined_subroutine ) )
+        if ( DW_DLV_OK == dwarf_tag( cur, &tag, 0 ) )
         {
-            _processFunctionDie( p, dbg, sib, filenameN, producerN, cu_base_addr );
+            /* Only real functions are collected. Inlined copies (DW_TAG_inlined_subroutine) live inside the address */
+            /* range of the function they were inlined into, and an address can only be reported as one function.   */
+            if ( tag == DW_TAG_subprogram )
+            {
+                _processFunctionDie( p, dbg, cur, filenameN, producerN, cu_base_addr );
+            }
         }
-    }
 
-    if ( DW_DLV_OK == dwarf_child( die, &child, 0 ) )
-    {
-        _processDie( p, dbg, child, level + 1, filenameN, producerN, cu_base_addr );
-        dwarf_dealloc( dbg, child, DW_DLA_DIE );
+        if ( DW_DLV_OK == dwarf_child( cur, &child, 0 ) )
+        {
+            _processDie( p, dbg, child, level + 1, filenameN, producerN, cu_base_addr );
+            dwarf_dealloc( dbg, child, DW_DLA_DIE );
+        }
+
+        if ( DW_DLV_OK != dwarf_siblingof_b( dbg, cur, IS_INFO, &next, 0 ) )
+        {
+            next = NULL;
+        }
+
+        if ( cur != die )
+        {
+            dwarf_dealloc( dbg, cur, DW_DLA_DIE );
+        }
+
+        cur = next;
     }
 }
 
@@ -609,7 +687,8 @@ static bool _readLines( struct symbol *p )
         int nlines = 0;
         struct symbolLineStore **nls = NULL;
 
-        for ( int i = 0; i < p->nlines - 1; i++ )
+        /* Note that i is advanced inside the loop; it always lands on the next line to be kept */
+        for ( int i = 0; i < p->nlines; )
         {
             nls = ( struct symbolLineStore ** )realloc( nls, sizeof( struct symbolLineStore * ) * ( nlines + 1 ) );
 
@@ -618,15 +697,20 @@ static bool _readLines( struct symbol *p )
                 genericsExit( -1, "Memory allocation failure" EOL );
             }
 
-            nls[nlines] = p->line[i];
+            nls[nlines] = p->line[i++];
 
             /* Roll forward through all lines which have the same start address */
-            while ( ( ++i < p->nlines - 1 ) &&
+            while ( ( i < p->nlines ) &&
                     ( ( nls[nlines]->filename == p->line[i]->filename ) ) &&
                     ( ( nls[nlines]->lowaddr == p->line[i]->lowaddr ) ) )
             {
+                if ( p->line[i]->highaddr > nls[nlines]->highaddr )
+                {
+                    nls[nlines]->highaddr = p->line[i]->highaddr;
+                }
+
                 /* This line needs to be freed in memory 'cos otherwise there is no reference to it anywhere */
-                free( p->line[i] );
+                free( p->line[i++] );
             }
 
             nlines++;
@@ -641,19 +725,43 @@ static bool _readLines( struct symbol *p )
 
         /* Now do the same for lines with the same line number and file */
         /* We can also set the high memory extent for each line here */
-        for ( int i = 0; i < p->nlines - 1; i++ )
+        for ( int i = 0; i < p->nlines; )
         {
             nls = ( struct symbolLineStore ** )realloc( nls, sizeof( struct symbolLineStore * ) * ( nlines + 1 ) );
-            nls[nlines] = p->line[i];
 
-            while ( ( ++i < p->nlines - 1 ) &&
-                    ( nls[nlines]->startline == p->line[i]->startline ) &&
-                    ( nls[nlines]->filename == p->line[i]->filename ) )
+            if ( !nls )
             {
-                free( p->line[i] );
+                genericsExit( -1, "Memory allocation failure" EOL );
             }
 
-            nls[nlines]->highaddr = p->line[i]->lowaddr - 1;
+            nls[nlines] = p->line[i++];
+
+            /* (At this point highaddr is the end of the block of code the line is in, if that is known.) */
+            while ( ( i < p->nlines ) &&
+                    ( nls[nlines]->startline == p->line[i]->startline ) &&
+                    ( nls[nlines]->filename == p->line[i]->filename ) &&
+                    ( ( !nls[nlines]->highaddr ) || ( p->line[i]->lowaddr <= nls[nlines]->highaddr + 1 ) ) )
+            {
+                if ( ( !p->line[i]->highaddr ) || ( p->line[i]->highaddr > nls[nlines]->highaddr ) )
+                {
+                    nls[nlines]->highaddr = p->line[i]->highaddr;
+                }
+
+                free( p->line[i++] );
+            }
+
+            /* This line extends up to the start of the next one that is kept, or to the end of the block of code */
+            /* it is in if that comes first.                                                                      */
+            if ( ( i < p->nlines ) && ( ( !nls[nlines]->highaddr ) || ( p->line[i]->lowaddr - 1 < nls[nlines]->highaddr ) ) )
+            {
+                nls[nlines]->highaddr = p->line[i]->lowaddr - 1;
+            }
+            else if ( !nls[nlines]->highaddr )
+            {
+                /* Nothing to say where it ends, so it gets one instruction */
+                nls[nlines]->highaddr = nls[nlines]->lowaddr + 1;
+            }
+
             nlines++;
         }
 
@@ -667,9 +775,6 @@ static bool _readLines( struct symbol *p )
         }
         else
         {
-            p->line[p->nlines - 1]->highaddr = p->line[p->nlines - 1]->lowaddr + 2;
-            p->line[0]->lowaddr = p->line[0]->highaddr - 2;
-
             /* Allocate lines to functions ... these will be in address order 'cos the lines already are */
             for ( int i = 0; i < p->nlines; i++ )
             {
@@ -1011,48 +1116,68 @@ char *symbolDisassembleLine( struct symbol *p, enum instructionClass *ic, symbol
         cs_option( p->caphandle, CS_OPT_DETAIL, CS_OPT_ON );
     }
 
-    symbolMemptr m = symbolCodeAt( p, addr, NULL );
+    unsigned int avail = 0;
+    symbolMemptr m = symbolCodeAt( p, addr, &avail );
 
-    if ( !m )
+    if ( ( !m ) || ( avail < 2 ) )
     {
         /* If we don't have memory then we can't decode */
         return NULL;
     }
 
-    count = cs_disasm( p->caphandle, m, 4, addr, 0, &insn );
-    *ic = LE_IC_NONE;
+    /* The length of a Thumb instruction is given by its first halfword, whatever the disassembler makes of it */
+    uint16_t hw1 = m[0] | ( m[1] << 8 );
+    bool is4Byte = ( ( hw1 & 0xe000 ) == 0xe000 ) && ( ( hw1 & 0x1800 ) != 0 );
+    uint16_t hw2 = ( is4Byte && ( avail >= 4 ) ) ? ( m[2] | ( m[3] << 8 ) ) : 0;
 
+    *ic = is4Byte ? LE_IC_4BYTE : LE_IC_NONE;
+
+    if ( is4Byte && ( avail < 4 ) )
+    {
+        /* Instruction runs off the end of the memory we hold */
+        sprintf( op, "No disassembly" );
+        return op;
+    }
+
+    count = cs_disasm( p->caphandle, m, is4Byte ? 4 : 2, addr, 1, &insn );
 
     if ( count > 0 )
     {
         /* Characterise the instruction using rules from F1.3 of ARM IHI0064H.a */
+        cs_arm *arm = &insn->detail->arm;
+        bool pcIsDest = ( arm->op_count > 0 ) && ( arm->operands[0].type == ARM_OP_REG ) && ( arm->operands[0].reg == ARM_REG_PC );
+        bool pcInList = false;
 
-        /* Check instruction size */
-        *ic |= ( insn->size == 4 ) ? LE_IC_4BYTE : 0;
+        for ( int n = 0; n < arm->op_count; n++ )
+        {
+            if ( ( arm->operands[n].type == ARM_OP_REG ) && ( arm->operands[n].reg == ARM_REG_PC ) )
+            {
+                pcInList = true;
+            }
+        }
+
+        /* Wait for interrupt/event are identified from their encoding; they are hints as far as the disassembler goes */
+        bool isWFx = ( ( !is4Byte ) && ( ( hw1 == 0xbf20 ) || ( hw1 == 0xbf30 ) ) ) ||
+                     ( ( is4Byte ) && ( hw1 == 0xf3af ) && ( ( hw2 == 0x8002 ) || ( hw2 == 0x8003 ) ) );
 
         /* Was it a subroutine call? */
         *ic |= ( ( insn->id == ARM_INS_BL ) || ( insn->id == ARM_INS_BLX ) ) ? LE_IC_JUMP | LE_IC_CALL : 0;
 
         /* Was it a regular call? */
         *ic |= ( ( insn->id == ARM_INS_B )    || ( insn->id == ARM_INS_BX )  || ( insn->id == ARM_INS_ISB ) ||
-                 ( insn->id == ARM_INS_WFI )  || ( insn->id == ARM_INS_WFE ) || ( insn->id == ARM_INS_TBB ) ||
-                 ( insn->id == ARM_INS_TBH )  || ( insn->id == ARM_INS_BXJ ) || ( insn->id == ARM_INS_CBZ ) ||
-                 ( insn->id == ARM_INS_CBNZ ) || ( insn->id == ARM_INS_WFI ) || ( insn->id == ARM_INS_WFE )
+                 ( insn->id == ARM_INS_TBB )  || ( insn->id == ARM_INS_TBH ) || ( insn->id == ARM_INS_BXJ ) ||
+                 ( insn->id == ARM_INS_CBZ )  || ( insn->id == ARM_INS_CBNZ ) ||
+                 ( isWFx && p->wfxIsBranch )
                ) ? LE_IC_JUMP : 0;
 
-        *ic |=  (
-                            ( ( ( insn->id == ARM_INS_SUB ) || ( insn->id == ARM_INS_MOV ) ||
-                                ( insn->id == ARM_INS_LDM ) || ( insn->id == ARM_INS_POP ) )
-                              && strstr( insn->op_str, "pc" ) )
-                ) ? LE_IC_JUMP : 0;
+        /* Data processing with the PC as destination. Only the 16 bit ADD and MOV forms can do this in Thumb. */
+        *ic |= ( ( !is4Byte ) && ( ( insn->id == ARM_INS_ADD ) || ( insn->id == ARM_INS_MOV ) ) && pcIsDest ) ? LE_IC_JUMP : 0;
 
-        /* create a copy to check if load in pc */
-        char *copy = strdup( insn->op_str );
-        *ic |=  (
-                            ( ( ( insn->id == ARM_INS_LDR ) )
-                              && strstr( strtok( copy, "," ), "pc" ) )
-                ) ? LE_IC_JUMP : 0;
-        free( copy );
+        /* Load multiple with the PC amongst the registers loaded */
+        *ic |= ( ( ( insn->id == ARM_INS_LDM ) || ( insn->id == ARM_INS_LDMDB ) || ( insn->id == ARM_INS_POP ) ) && pcInList ) ? LE_IC_JUMP : 0;
+
+        /* Load to the PC */
+        *ic |= ( ( insn->id == ARM_INS_LDR ) && pcIsDest ) ? LE_IC_JUMP : 0;
 
         /* Was it an exception return? */
         *ic |=  ( ( insn->id == ARM_INS_ERET ) ) ? LE_IC_JUMP | LE_IC_IRET : 0;
@@ -1068,15 +1193,16 @@ char *symbolDisassembleLine( struct symbol *p, enum instructionClass *ic, symbol
             sprintf( op, "%8"PRIx64":   %02x%02x        %s  %s", insn->address, insn->bytes[1], insn->bytes[0], insn->mnemonic, insn->op_str  );
         }
 
-        /* Check to see if operands are immediate */
+        /* Check to see if this is a direct branch, in which case the destination is in the immediate operand. */
+        /* Immediates on anything else (for example the writeback offset in 'ldr pc, [sp], #4') are not destinations. */
         cs_detail *detail = insn->detail;
 
-        if ( detail->arm.op_count )
+        if ( ( insn->id == ARM_INS_B ) || ( insn->id == ARM_INS_BL ) || ( insn->id == ARM_INS_BLX ) ||
+                ( insn->id == ARM_INS_CBZ ) || ( insn->id == ARM_INS_CBNZ ) )
         {
-
-            for ( int n = 0; n <  insn->detail->arm.op_count; n++ )
+            for ( int n = 0; n <  detail->arm.op_count; n++ )
             {
-                if ( insn->detail->arm.operands[n].type == ARM_OP_IMM )
+                if ( detail->arm.operands[n].type == ARM_OP_IMM )
                 {
                     *ic |= LE_IC_IMMEDIATE;
 
@@ -1089,6 +1215,16 @@ char *symbolDisassembleLine( struct symbol *p, enum instructionClass *ic, symbol
                 }
             }
         }
+        else if ( ( insn->id == ARM_INS_ISB ) || ( isWFx && p->wfxIsBranch ) )
+        {
+            /* These are traced as branches, but the destination is always the following instruction */
+            *ic |= LE_IC_IMMEDIATE;
+
+            if ( newaddr )
+            {
+                *newaddr = addr + insn->size;
+            }
+        }
 
 
         /* Add classifications ( for debug ) */
@@ -1099,10 +1235,21 @@ char *symbolDisassembleLine( struct symbol *p, enum instructionClass *ic, symbol
     }
     else
     {
-        sprintf( op, "No disassembly" );
+        /* Not something the disassembler recognises. Keep the address and length so flow can carry on past it. */
+        if ( is4Byte )
+        {
+            sprintf( op, "%8"PRIx32":   %04x %04x   <undecoded>", ( uint32_t )addr, hw1, hw2 );
+        }
+        else
+        {
+            sprintf( op, "%8"PRIx32":   %04x        <undecoded>", ( uint32_t )addr, hw1 );
+        }
     }
 
-    cs_free( insn, count );
+    if ( count > 0 )
+    {
+        cs_free( insn, count );
+    }
 
     return op;
 }

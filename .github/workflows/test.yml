@@ -1,0 +1,31 @@
+name: Tests
+
+# Everything that can be tested without hardware (Tests/orbmortem/ci.sh); the test suite in full, checked against
+# the Arm reference decoder, and then a sample of it with the sanitizers on. The reference decoder is the OpenCSD
+# release pinned, by hash, in ci.sh, which downloads and builds it; it is kept from one run to the next.
+
+on:
+  - push
+  - pull_request
+  - workflow_dispatch
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y libusb-1.0-0-dev libzmq3-dev libsdl2-dev libdwarf-dev libdw-dev libelf-dev libcapstone-dev libncurses-dev python3-pip ninja-build g++
+      - run: sudo pip3 install meson==1.2.0
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build-ci/opencsd
+          key: opencsd-${{ runner.os }}-${{ hashFiles('Tests/orbmortem/ci.sh') }}
+      - run: Tests/orbmortem/ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-logs
+          path: build-ci/*/meson-logs/*.txt
+          if-no-files-found: warn

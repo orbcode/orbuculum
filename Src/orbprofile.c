@@ -15,6 +15,7 @@
 #include <semaphore.h>
 #include <pthread.h>
 #include <assert.h>
+#include <inttypes.h>
 #include <getopt.h>
 
 #include "git_version_info.h"
@@ -360,11 +361,47 @@ static void _traceCB( void *d )
 {
     struct RunTime *r       = ( struct RunTime * )d;
     struct TRACECPUState *cpu = TRACECPUState( &r->i );
-    static uint32_t incAddr        = 0;
-    static uint32_t disposition    = 0;
+    static uint64_t incAddr        = 0;
+    static uint64_t disposition    = 0;
+    bool qEvent = TRACEStateChanged( &r->i, EV_CH_Q );
 
     /* This routine gets called when valid data are available */
     /* if these are the first data, then reset counters etc.  */
+    /* The symbolizer and profile hash currently accept 32-bit addresses only. */
+    if ( cpu->addr != ADDRESS_UNKNOWN && cpu->addr > UINT32_MAX &&
+         ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
+           ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
+    {
+        DBG_OUT( "Trace address 0x%016" PRIx64
+                 " is outside the 32-bit symbolizer range" EOL, cpu->addr );
+        TRACEStateChanged( &r->i, EV_CH_ADDRESS );
+        TRACEStateChanged( &r->i, EV_CH_ENATOMS );
+        TRACEStateChanged( &r->i, EV_CH_EX_ENTRY );
+        TRACEStateChanged( &r->i, EV_CH_Q );
+        incAddr = 0;
+        return;
+    }
+
+    if ( qEvent )
+    {
+        DBG_OUT( cpu->qUnknown ? "Q: count UNKNOWN" EOL :
+                 "Q: %" PRIu64 " instructions, branch outcomes unknown" EOL,
+                 cpu->qCount );
+        incAddr = 0;
+        disposition = 0;
+        if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
+        {
+            r->op.workingAddr = (uint32_t)cpu->addr;
+            DBG_OUT( "Q address:%08" PRIx64 EOL, cpu->addr );
+        }
+        if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
+        {
+            _callEvent( r, r->op.workingAddr, (uint32_t)cpu->addr );
+        }
+        TRACEStateChanged( &r->i, EV_CH_ENATOMS );
+        return;
+    }
+
     if ( !r->sampling )
     {
         r->op.firsttstamp = cpu->instCount;
@@ -374,7 +411,7 @@ static void _traceCB( void *d )
 
         if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
         {
-            r->op.workingAddr = cpu->addr;
+            r->op.workingAddr = (uint32_t)cpu->addr;
             DBG_OUT( "Got initial address %08x" EOL, r->op.workingAddr );
             r->sampling  = true;
         }
@@ -414,8 +451,8 @@ static void _traceCB( void *d )
                 {
                     if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
                     {
-                        DBG_OUT( "New addr %08x" EOL, cpu->addr );
-                        r->op.workingAddr = cpu->addr;
+                        DBG_OUT( "New addr %08" PRIx64 EOL, cpu->addr );
+                        r->op.workingAddr = (uint32_t)cpu->addr;
                     }
 
                     _checkJumps( r );
@@ -428,11 +465,11 @@ static void _traceCB( void *d )
             if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
             {
                 DBG_OUT( "INTERRUPT!!" EOL );
-                _callEvent( r, r->op.workingAddr, cpu->addr );
+                _callEvent( r, r->op.workingAddr, (uint32_t)cpu->addr );
             }
 
-            r->op.workingAddr = cpu->addr;
-            DBG_OUT( "A:%08x" EOL, cpu->addr );
+            r->op.workingAddr = (uint32_t)cpu->addr;
+            DBG_OUT( "A:%08" PRIx64 EOL, cpu->addr );
         }
 
         /* ================================================ */
@@ -440,7 +477,7 @@ static void _traceCB( void *d )
         /* ================================================ */
         incAddr     = cpu->eatoms + cpu->natoms;
         disposition = cpu->disposition;
-        DBG_OUT( "E:%d N:%d" EOL, cpu->eatoms, cpu->natoms );
+        DBG_OUT( "E:%" PRIu32 " N:%" PRIu32 EOL, cpu->eatoms, cpu->natoms );
 
         /* Action those changes, except the last one */
         while ( incAddr > 1 )
@@ -469,7 +506,7 @@ static void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
     genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
     genericsFPrintf( stderr, "    -P, --trace-proto:  {ETM35|MTB} trace protocol to use, default is ETM35" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:     Protocol to communicate. Defaults to OFLOW if -s is not set, otherwise raw ETM" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ETM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream>: Which OFLOW tag to use (normally 2)" EOL );
     genericsFPrintf( stderr, "    -T, --all-truncate: truncate -d material off all references (i.e. make output relative)" EOL );
@@ -691,10 +728,11 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 // ------------------------------------
         }
 
-    /* If we set an explicit server and port and didn't set a protocol chances are we want ETM, not OFLOW */
+    /* What is on the other end of an explicit server cannot be known, so the protocol has to be given with it */
     if ( serverExplicit && !protExplicit )
     {
-        r->options->protocol = PROT_ETM;
+        genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
+        return false;
     }
 
     if ( !r->options->elffile )

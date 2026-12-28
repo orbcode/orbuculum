@@ -1,0 +1,6 @@
+target/*.o
+target/flowtest.elf
+target/flowtest.sym
+target/build-*/
+.venv/
+__pycache__/

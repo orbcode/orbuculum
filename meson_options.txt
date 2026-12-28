@@ -1,0 +1,8 @@
+option('reference_decoder', type: 'feature', value: 'auto',
+    description: 'Check orbmortem against the Arm reference decoder (OpenCSD) in the tests. auto: only if 1.9.0 or later is found. enabled: fail if it is not')
+option('reference_decoder_dir', type: 'string', value: '',
+    description: 'Where OpenCSD is installed (the directory with include and lib in it), if that is not where the compiler looks. Tests/orbmortem/ci.sh sets this')
+option('orbmortem_tests', type: 'combo', choices: ['quick', 'full', 'sample'], value: 'quick',
+    description: 'How many generated traces the orbmortem tests decode. quick: a few thousand. full: all of them, about 175,000. sample: a few hundred, for builds that are very slow')
+option('orbmortem_hardware', type: 'array', value: [],
+    description: 'Targets (profiles in Tests/orbmortem/targets, e.g. f730) that are connected through an ORBTrace probe, for the orbmortem tests that run on hardware. Those are skipped if there is no probe')

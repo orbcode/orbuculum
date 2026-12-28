@@ -85,6 +85,8 @@ struct symbol
     int fd;                                /* Handle that we read elf from */
 
     csh caphandle;
+
+    bool wfxIsBranch;                      /* WFI and WFE are traced as branches (ETMv4 TRCIDR2.WFXMODE set) */
 };
 
 enum instructionClass { LE_IC_NONE, LE_IC_JUMP = ( 1 << 0 ), LE_IC_4BYTE = ( 1 << 1 ), LE_IC_CALL = ( 1 << 2 ),  LE_IC_IMMEDIATE = ( 1 << 3 ), LE_IC_IRET = ( 1 << 4 ) };

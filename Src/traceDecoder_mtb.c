@@ -39,7 +39,7 @@ struct MTBDecodeState
 
 static void _stateChange( struct TRACECPUState *cpu, enum TRACEchanges c )
 {
-    cpu->changeRecord |= ( 1 << c );
+    cpu->changeRecord |= ( UINT64_C( 1 ) << c );
 }
 
 // ====================================================================================================

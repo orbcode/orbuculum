@@ -1,4 +1,9 @@
 Version 2.3.0 In progress
+* Clients now refuse `-s` without `-p`; the protocol is no longer guessed when a server is given (orbtop already did this)
+* Add ETMv4 decode to orbmortem, including resolution of speculation (`-S`) and WFI/WFE traced as branches (`-W`)
+* Rework ETMv3.5 decode against the specification (exceptions, cancelled instructions, I-sync forms, timestamps)
+* Add non-interactive mode to orbmortem (`-o`)
+* Add test suite for orbmortem and the trace decoders, with CI (`Tests/orbmortem/ci.sh`)
 * Add facility to orbtrace to read the voltage and current of vtref and vtpwr
 * Improve 8 to 24 bit colour mapping in orblcd
 * Modify orblcd to receive shorter messages than word-length (if appropriate)
