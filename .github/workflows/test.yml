@@ -4,10 +4,15 @@ name: Tests
 # the Arm reference decoder, and then a sample of it with the sanitizers on. The reference decoder is the OpenCSD
 # release pinned, by hash, in ci.sh, which downloads and builds it; it is kept from one run to the next.
 
+# Run for every push to main, for every pull request, and by hand (the 'Run workflow' button, or
+# 'gh workflow run test.yml') for any branch.
+
 on:
-  - push
-  - pull_request
-  - workflow_dispatch
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
