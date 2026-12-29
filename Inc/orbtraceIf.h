@@ -169,8 +169,8 @@ bool OrbtraceIfGetVoltage( struct OrbtraceIf *o, enum Channel ch, int *mv );
 bool OrbtraceIfGetCurrent( struct OrbtraceIf *o, enum Channel ch, int *ua );
 
 /* Data transfer specifics */
-bool OrbtraceIfSetupTransfers( struct OrbtraceIf *o, bool hiresTime, struct dataBlock *d, int numBlocks, libusb_transfer_cb_fn callback );
-int OrbtraceIfHandleEvents( struct OrbtraceIf *o );
+int OrbtraceIfSetupTransfers( struct OrbtraceIf *o, struct dataBlock *d, int numBlocks, libusb_transfer_cb_fn callback );
+int OrbtraceIfHandleEvents( struct OrbtraceIf *o, int timeoutMs );
 void OrbtraceIfCloseTransfers( struct OrbtraceIf *o );
 
 /* Device context control */

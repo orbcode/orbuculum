@@ -375,7 +375,8 @@ int OrbtraceIfGetDeviceList( struct OrbtraceIf *o, char *sn, uint32_t devmask )
                             d->powerIf = _getInterface( o, 'P', NULL );
                             d->traceIf = _getInterface( o, 'T', NULL );
 
-                            /* Collect the probe version from the version interface */
+                            /* Collect the probe version from the version interface. The index stays zero if there isn't one */
+                            versionIndex = 0;
                             d->versionIf = _getInterface( o, 'V', &versionIndex );
 
                             if ( versionIndex )
@@ -633,7 +634,11 @@ bool OrbtraceIsOrbtrace( struct OrbtraceIf *o )
 
 // ====================================================================================================
 
-bool OrbtraceIfSetupTransfers( struct OrbtraceIf *o, bool hiresTime, struct dataBlock *d, int numBlocks, libusb_transfer_cb_fn callback )
+int OrbtraceIfSetupTransfers( struct OrbtraceIf *o, struct dataBlock *d, int numBlocks, libusb_transfer_cb_fn callback )
+
+/* Submit one bulk transfer per block. Returns the number accepted, which is numBlocks when all went well. */
+/* The transfers carry no timeout...it is for the caller to flush a quiet link by cancelling the oldest.  */
+/* The user_data of each transfer points to the dataBlock that owns it.                                  */
 
 {
     assert( !o->numBlocks );
@@ -654,26 +659,30 @@ bool OrbtraceIfSetupTransfers( struct OrbtraceIf *o, bool hiresTime, struct data
                                     o->d[t].buffer,
                                     USB_TRANSFER_SIZE,
                                     callback,
-                                    &o->d[t].usbtfr,
-                                    hiresTime ? 1 : 100 /* Use 1ms timeout if hires mode, otherwise 100ms */
+                                    &o->d[t],
+                                    0
                                   );
 
         if ( libusb_submit_transfer( o->d[t].usbtfr ) )
         {
             genericsReport( V_INFO, "Error submitting USB requests" EOL );
-            return false;
+            return t;
         }
     }
 
-    return true;
+    return numBlocks;
 }
 
 // ====================================================================================================
 
-int OrbtraceIfHandleEvents( struct OrbtraceIf *o )
+int OrbtraceIfHandleEvents( struct OrbtraceIf *o, int timeoutMs )
+
+/* Handle pending USB events, returning after timeoutMs if there were none */
 
 {
-    return libusb_handle_events_completed( o->context, NULL );
+    struct timeval tv = { .tv_sec = timeoutMs / 1000, .tv_usec = ( timeoutMs % 1000 ) * 1000 };
+
+    return libusb_handle_events_timeout_completed( o->context, &tv, NULL );
 }
 
 // ====================================================================================================

@@ -50,6 +50,7 @@
     #error "Unknown OS"
 #endif
 #include <signal.h>
+#include <pthread.h>
 
 #include "git_version_info.h"
 #include "generics.h"
@@ -63,8 +64,19 @@
 #define ORBTRACE "orbtrace"
 #define ORBTRACEENVNAME "ORBTRACE"
 
-/* Multiple blocks are used for USB, otherwise just the one */
-#define NUM_RAW_BLOCKS (32)
+/* Multiple blocks are used for USB, otherwise just the one. A block is either with the kernel */
+/* waiting for data or queued for the worker, so this is also the depth of the receive queue. */
+#define NUM_RAW_BLOCKS (64)
+
+/* How long the USB link may be quiet before part-filled data are flushed out of the probe transfer */
+#define USB_FLUSH_MS       (100)
+#define USB_FLUSH_HIRES_MS (1)
+
+/* How often the USB worker wakes when there are no data, to keep the interval report alive */
+#define USB_IDLE_TICK_MS   (100)
+
+/* How long to wait for cancelled transfers to come home when the USB link closes */
+#define USB_DRAIN_TRIES    (10)
 
 /* File header for OFLOW formatted file */
 #define OFLOW_SIG (const char*)"%%ORBFLOW1.0.0%%"
@@ -136,6 +148,20 @@ struct RunTime
     struct Options *options;                             /* Command line options (reference to above) */
 
     struct dataBlock rawBlock[NUM_RAW_BLOCKS];           /* Transfer buffers from the receiver */
+
+    /* USB transfer bookkeeping, shared between the USB event thread and the worker under usbLock */
+    pthread_mutex_t usbLock;                             /* Protects everything in this group */
+    pthread_cond_t usbWake;                              /* Signalled when there is work, or it is time to stop */
+    pthread_t usbWorker;                                 /* Thread processing received blocks */
+    bool usbStop;                                        /* Flag telling the worker to finish */
+    struct libusb_transfer *usbQ[NUM_RAW_BLOCKS];        /* Completed transfers waiting for the worker */
+    int usbQHead;                                        /* Oldest entry in usbQ */
+    int usbQCount;                                       /* Number of entries in usbQ */
+    bool usbInFlight[NUM_RAW_BLOCKS];                    /* Is the transfer for this block with libusb? */
+    uint64_t usbSeq[NUM_RAW_BLOCKS];                     /* Submission order of the transfer for this block */
+    uint64_t usbNextSeq;                                 /* Next submission number to hand out */
+    int usbNumInFlight;                                  /* How many transfers are with libusb */
+    uint64_t usbLastRx;                                  /* When a transfer last completed */
 
     struct nwclientsHandle *oflowHandler;                /* Handle to OFLOW output handler */
     bool usingOFLOW;                                     /* Flag that OFLOW protocol is in use from the source */
@@ -1037,33 +1063,162 @@ static void _handleBlock( struct RunTime *r, ssize_t fillLevel, uint8_t *buffer 
 // ====================================================================================================
 // Generic handlers for each of the source types. These all call _handleBlock above to process.
 // ====================================================================================================
-static void _usb_callback( struct libusb_transfer *t )
-
-/* For the USB case the ringbuffer isn't used .. packets are sent directly from this callback */
+static uint64_t _timeNs( void )
 
 {
+    struct timespec ts;
+    clock_gettime( CLOCK_REALTIME, &ts );
+    return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+// ====================================================================================================
+static void _usb_callback( struct libusb_transfer *t )
+
+/* A USB transfer completed. This runs on the USB event thread, so do no more than hand the transfer */
+/* to the worker, which processes any data and then resubmits it.                                    */
+
+{
+    struct RunTime *r = &_r;
+    int idx = ( struct dataBlock * )t->user_data - r->rawBlock;
+    bool bad = ( t->status != LIBUSB_TRANSFER_COMPLETED ) &&
+               ( t->status != LIBUSB_TRANSFER_TIMED_OUT ) &&
+               ( t->status != LIBUSB_TRANSFER_CANCELLED );
+    bool report;
+
+    pthread_mutex_lock( &r->usbLock );
+    r->usbInFlight[idx] = false;
+    r->usbNumInFlight--;
+    r->usbLastRx = _timeNs();
+
+    report = bad && !r->errored;
+
+    if ( bad )
+    {
+        r->errored = true;
+    }
+
     /* Whatever the status that comes back, there may be data... */
-    _handleBlock( &_r, t->actual_length, t->buffer );
+    r->usbQ[( r->usbQHead + r->usbQCount ) % NUM_RAW_BLOCKS] = t;
+    r->usbQCount++;
+    pthread_cond_signal( &r->usbWake );
+    pthread_mutex_unlock( &r->usbLock );
 
-    if ( ( t->status != LIBUSB_TRANSFER_COMPLETED ) &&
-            ( t->status != LIBUSB_TRANSFER_TIMED_OUT ) &&
-            ( t->status != LIBUSB_TRANSFER_CANCELLED )
-       )
+    if ( report )
     {
-        if ( !_r.errored )
+        genericsReport( V_WARN, "Errored out with status %d (%s)" EOL, t->status, libusb_error_name( t->status ) );
+    }
+}
+
+// ====================================================================================================
+static void *_usbWorker( void *arg )
+
+/* Process received blocks and return their transfers to libusb. Keeping this off the USB event */
+/* thread means a slow client or output file cannot delay the collection of data from the probe. */
+
+{
+    struct RunTime *r = ( struct RunTime * )arg;
+    struct libusb_transfer *t;
+    struct timespec ts;
+    int idx;
+
+    pthread_mutex_lock( &r->usbLock );
+
+    while ( true )
+    {
+        while ( ( !r->usbQCount ) && ( !r->usbStop ) )
         {
-            genericsReport( V_WARN, "Errored out with status %d (%s)" EOL, t->status, libusb_error_name( t->status ) );
+            clock_gettime( CLOCK_REALTIME, &ts );
+            ts.tv_nsec += USB_IDLE_TICK_MS * 1000000L;
+
+            if ( ts.tv_nsec >= 1000000000L )
+            {
+                ts.tv_nsec -= 1000000000L;
+                ts.tv_sec++;
+            }
+
+            if ( ETIMEDOUT == pthread_cond_timedwait( &r->usbWake, &r->usbLock, &ts ) )
+            {
+                /* Nothing arrived, but the interval report still needs to tick */
+                pthread_mutex_unlock( &r->usbLock );
+                _handleBlock( r, 0, NULL );
+                pthread_mutex_lock( &r->usbLock );
+            }
         }
 
-        _r.errored = true;
-    }
-    else
-    {
-        if ( t->status != LIBUSB_TRANSFER_CANCELLED )
+        if ( !r->usbQCount )
         {
-            libusb_submit_transfer( t );
+            /* Told to stop, and everything that was queued has been dealt with */
+            break;
+        }
+
+        t = r->usbQ[r->usbQHead];
+        r->usbQHead = ( r->usbQHead + 1 ) % NUM_RAW_BLOCKS;
+        r->usbQCount--;
+        pthread_mutex_unlock( &r->usbLock );
+
+        _handleBlock( r, t->actual_length, t->buffer );
+
+        pthread_mutex_lock( &r->usbLock );
+
+        if ( ( !r->usbStop ) && ( !r->errored ) )
+        {
+            /* Mark the transfer as in flight before submitting it, because it can complete at once */
+            idx = ( struct dataBlock * )t->user_data - r->rawBlock;
+            r->usbInFlight[idx] = true;
+            r->usbSeq[idx] = r->usbNextSeq++;
+            r->usbNumInFlight++;
+            pthread_mutex_unlock( &r->usbLock );
+
+            int ret = libusb_submit_transfer( t );
+
+            pthread_mutex_lock( &r->usbLock );
+
+            if ( ret )
+            {
+                r->usbInFlight[idx] = false;
+                r->usbNumInFlight--;
+                r->errored = true;
+                genericsReport( V_WARN, "Could not resubmit USB request (%s)" EOL, libusb_error_name( ret ) );
+            }
         }
     }
+
+    pthread_mutex_unlock( &r->usbLock );
+    return NULL;
+}
+
+// ====================================================================================================
+static void _usbFlushIfQuiet( struct RunTime *r, uint64_t quietNs )
+
+/* The transfers have no timeout, so a probe that only sends full packets could sit on a part-filled */
+/* transfer for ever. If nothing completed for quietNs, cancel the oldest transfer, which is the one */
+/* the data are arriving in. It comes back with whatever it holds, and the worker resubmits it.      */
+
+{
+    int oldest = -1;
+    uint64_t now = _timeNs();
+
+    pthread_mutex_lock( &r->usbLock );
+
+    if ( now - r->usbLastRx >= quietNs )
+    {
+        for ( int i = 0; i < NUM_RAW_BLOCKS; i++ )
+        {
+            if ( r->usbInFlight[i] && ( ( oldest < 0 ) || ( r->usbSeq[i] < r->usbSeq[oldest] ) ) )
+            {
+                oldest = i;
+            }
+        }
+
+        if ( oldest >= 0 )
+        {
+            libusb_cancel_transfer( r->rawBlock[oldest].usbtfr );
+        }
+
+        r->usbLastRx = now;
+    }
+
+    pthread_mutex_unlock( &r->usbLock );
 }
 
 // ====================================================================================================
@@ -1112,6 +1267,10 @@ static int _usbFeeder( struct RunTime *r )
 {
     bool firstRunThrough = true;
     int workingDev;
+    int flushMs = r->options->hiresTime ? USB_FLUSH_HIRES_MS : USB_FLUSH_MS;
+
+    pthread_mutex_init( &r->usbLock, NULL );
+    pthread_cond_init( &r->usbWake, NULL );
 
     /* Copy any part serial number across */
     if ( r->options->sn )
@@ -1188,24 +1347,64 @@ static int _usbFeeder( struct RunTime *r )
 
         genericsReport( V_DEBUG, "USB Interface claimed, ready for data" EOL );
 
-        /* Create the USB transfer blocks .. if we are connected depends on if there was an error submitting the requests */
-        r->errored = !( r->conn = OrbtraceIfSetupTransfers( r->o, r->options->hiresTime, r->rawBlock, NUM_RAW_BLOCKS, _usb_callback ) );
+        /* Create the USB transfer blocks .. if we are connected depends on if there was an error submitting the requests. */
+        /* No callback can run until events are handled below, so the bookkeeping can be set up without the lock.       */
+        r->usbStop = false;
+        r->usbQHead = r->usbQCount = 0;
+        r->usbNumInFlight = OrbtraceIfSetupTransfers( r->o, r->rawBlock, NUM_RAW_BLOCKS, _usb_callback );
+
+        for ( int i = 0; i < NUM_RAW_BLOCKS; i++ )
+        {
+            r->usbInFlight[i] = ( i < r->usbNumInFlight );
+            r->usbSeq[i] = i;
+        }
+
+        r->usbNextSeq = NUM_RAW_BLOCKS;
+        r->usbLastRx = _timeNs();
+        r->errored = !( r->conn = ( r->usbNumInFlight == NUM_RAW_BLOCKS ) );
+
+        if ( pthread_create( &r->usbWorker, NULL, &_usbWorker, r ) )
+        {
+            genericsExit( -1, "Failed to create USB worker thread" EOL );
+        }
 
         /* =========================== The main dispatch loop ======================================= */
         while ( ( !r->ending )  && ( !r->errored ) )
         {
-            int ret =   OrbtraceIfHandleEvents( r->o );
+            int ret = OrbtraceIfHandleEvents( r->o, flushMs );
 
             if ( ( ret ) && ( ret != LIBUSB_ERROR_INTERRUPTED ) )
             {
                 genericsReport( V_ERROR, "Error waiting for USB requests to complete %d" EOL, ret );
             }
 
+            _usbFlushIfQuiet( r, flushMs * 1000000ULL );
         }
 
         /* ========================================================================================= */
 
         r->conn = false;
+
+        /* Stop the worker. It finishes what is queued, and resubmits nothing more */
+        pthread_mutex_lock( &r->usbLock );
+        r->usbStop = true;
+        pthread_cond_signal( &r->usbWake );
+        pthread_mutex_unlock( &r->usbLock );
+        pthread_join( r->usbWorker, NULL );
+
+        /* Cancel what is still with libusb and wait for it to come home, so nothing is freed while in use */
+        for ( int i = 0; i < NUM_RAW_BLOCKS; i++ )
+        {
+            if ( r->usbInFlight[i] )
+            {
+                libusb_cancel_transfer( r->rawBlock[i].usbtfr );
+            }
+        }
+
+        for ( int tries = 0; ( r->usbNumInFlight ) && ( tries < USB_DRAIN_TRIES ); tries++ )
+        {
+            OrbtraceIfHandleEvents( r->o, USB_FLUSH_MS );
+        }
 
         /* Remove transfers from list and release the memory */
         OrbtraceIfCloseTransfers( r->o );
