@@ -552,15 +552,14 @@ bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 {
                     *a = 0;
                     r->options->port = atoi( ++a );
+
+                    /* Only a port that was really given counts, the default is always non-zero */
+                    portExplicit = ( r->options->port != 0 );
                 }
 
                 if ( !r->options->port )
                 {
                     r->options->port = NWCLIENT_SERVER_PORT;
-                }
-                else
-                {
-                    portExplicit = true;
                 }
 
                 break;

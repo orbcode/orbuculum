@@ -36,9 +36,18 @@ static enum ReceiveResult _posixFileStreamReceive( struct Stream *stream, void *
         return RECEIVE_RESULT_TIMEOUT;
     }
 
-    *receivedSize = read( self->file, buffer, bufferSize );
+    ssize_t got = read( self->file, buffer, bufferSize );
 
-    if ( *receivedSize == 0 )
+    if ( got < 0 )
+    {
+        /* Do not let the error turn into a very large count of received bytes */
+        *receivedSize = 0;
+        return RECEIVE_RESULT_ERROR;
+    }
+
+    *receivedSize = got;
+
+    if ( got == 0 )
     {
         return RECEIVE_RESULT_EOF;
     }

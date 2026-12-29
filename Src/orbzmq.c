@@ -415,19 +415,19 @@ void _printHelp( const char *const progName )
 
 {
     genericsFPrintf( stderr, "Usage: %s [options]" EOL, progName );
-    genericsFPrintf( stderr, "    -c, --channel:    <Number>,<Name>,<Format> of channel to populate (repeat per channel)" EOL );
-    genericsFPrintf( stderr, "    -e, --hwevent:    Comma-separated list of published hwevents" EOL );
-    genericsFPrintf( stderr, "    -E, --eof:        Terminate when the file/socket ends/is closed, otherwise wait to reconnect" EOL );
-    genericsFPrintf( stderr, "    -f, --input-file: <filename> Take input from specified file" EOL );
-    genericsFPrintf( stderr, "    -h, --help:       This help" EOL );
-    genericsFPrintf( stderr, "    -M, --no-colour:  Supress colour in output" EOL );
-    genericsFPrintf( stderr, "    -n, --itm-sync:   Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
-    genericsFPrintf( stderr, "    -p, --protocol:   { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
-    genericsFPrintf( stderr, "    -s, --server:     <Server>:<Port> to use, default %s:%d" EOL, options.server, options.port );
-    genericsFPrintf( stderr, "    -t, --tag:        <stream>: Which Orbflow tag to use (normally 1)" EOL );
-    genericsFPrintf( stderr, "    -v, --verbose:    <level> Verbose mode 0(errors)..3(debug)" EOL );
-    genericsFPrintf( stderr, "    -V, --version:    Print version and exit" EOL );
-    genericsFPrintf( stderr, "    -z, --zbind:      <url>: ZeroMQ bind URL, default %s" EOL, options.bindUrl );
+    genericsFPrintf( stderr, "    -c, --channel:      <Number>,<Name>,<Format> of channel to populate (repeat per channel)" EOL );
+    genericsFPrintf( stderr, "    -e, --hwevent:      Comma-separated list of published hwevents" EOL );
+    genericsFPrintf( stderr, "    -E, --eof:          Terminate when the file/socket ends/is closed, otherwise wait to reconnect" EOL );
+    genericsFPrintf( stderr, "    -f, --input-file:   <filename> Take input from specified file" EOL );
+    genericsFPrintf( stderr, "    -h, --help:         This help" EOL );
+    genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
+    genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
+    genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
+    genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use, default %s:%d" EOL, options.server, options.port );
+    genericsFPrintf( stderr, "    -t, --tag:          <stream>: Which Orbflow tag to use (normally 1)" EOL );
+    genericsFPrintf( stderr, "    -v, --verbose:      <level> Verbose mode 0(errors)..3(debug)" EOL );
+    genericsFPrintf( stderr, "    -V, --version:      Print version and exit" EOL );
+    genericsFPrintf( stderr, "    -z, --zbind:        <url>: ZeroMQ bind URL, default %s" EOL, options.bindUrl );
     genericsFPrintf( stderr, EOL );
     genericsFPrintf( stderr, "Available HW events: " EOL );
     genericsFPrintf( stderr, "      all  - All hwevents          TS   - Timestamp" EOL );
@@ -608,15 +608,14 @@ bool _processOptions( int argc, char *argv[] )
                 {
                     *a = 0;
                     options.port = atoi( ++a );
+
+                    /* Only a port that was really given counts, the default is always non-zero */
+                    portExplicit = ( options.port != 0 );
                 }
 
                 if ( !options.port )
                 {
                     options.port = NWCLIENT_SERVER_PORT;
-                }
-                else
-                {
-                    portExplicit = true;
                 }
 
                 break;

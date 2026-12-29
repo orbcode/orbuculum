@@ -477,7 +477,7 @@ not repeated in the tables below;
 | `-M`, `--no-colour`       |              | Suppress colour in the output                                        |
 | `-n`, `--itm-sync`        |              | Enforce the synchronisation requirement for ITM (the ITM has to issue syncs) |
 | `-p`, `--protocol`        | protocol     | Protocol to communicate with; `OFLOW` (the default) or `ITM` (`ETM` for `orbmortem` and `orbprofile`). It must be given if `-s` is |
-| `-s`, `--server`          | server:port  | Where to connect to. The default is the `orbuculum` mux on this machine |
+| `-s`, `--server`          | server:port  | Where to connect to. The default is the `orbuculum` mux on this machine. If the port is left off it is 3402 for `OFLOW`, 3443 for `ITM` and 3444 for `ETM` |
 | `-t`, `--tag`             | number       | Orbflow tag to decode. Normally 1, which is ITM (2, which is ETM, for `orbmortem` and `orbprofile`) |
 | `-v`, `--verbose`         | level        | 0 (errors) to 3 (debug)                                              |
 | `-V`, `--version`         |              | Print the version and exit                                           |
@@ -548,6 +548,7 @@ horizons. How to set the target up for it, and what the output looks like, is in
 | `-P`, `--pace`          | microseconds  | Delay between blocks of data when reading from a file                |
 | `-r`, `--routines`      | number        | Routines to record in the live file (default 8)                      |
 | `-R`, `--report-files`  |               | Report filenames as part of the function discriminator               |
+| `-x`, `--eof`           |               | When reading from a file, report and terminate at the end of it      |
 
 The `OBJDUMP` environment variable names a non-standard objdump binary to use.
 

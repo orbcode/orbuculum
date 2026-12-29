@@ -606,7 +606,7 @@ static void _testConditionalTokenEncodings( void )
     const uint8_t noFlags[] = { 0x5f, 0xf7 }; /* Four-bit token 0b0111. */
     const uint8_t zSet[] = { 0x5f, 0xfb };    /* Four-bit token 0b1011. */
     const uint8_t multiple[] = { 0x5f, 0xf4 }; /* C-set, then N-set tokens. */
-    const uint8_t invalidFourBit[] = { 0x50, 0x0c };
+    const uint8_t nAndCSet[] = { 0x5f, 0xf3 }; /* Four-bit token 0b0011. */
     const uint8_t apsrFormat1[] = { 0x6e, 0x02 };
     const uint8_t passFormat1[] = { 0x6e, 0x01 };
     const uint8_t passFormat1CI[] = { 0x6f, 0x11 };
@@ -639,10 +639,14 @@ static void _testConditionalTokenEncodings( void )
     CHECK( f.records[0].condRKey == 2 );
     _destroy( &f );
 
+    /* The APSR tokens are a prefix code (00, 01, 10, 0011, 0111, 1011, and 1111 for null), so
+     * every bit pattern is a run of defined tokens and there is no invalid one to reject. */
     _init( &f, 4, 64, false );
-    _pump( &f, invalidFourBit, sizeof( invalidFourBit ) );
-    CHECK( f.callbacks == 0 );
-    CHECK( !TRACEDecoderIsSynced( &f.decoder ) );
+    _pump( &f, nAndCSet, sizeof( nAndCSet ) );
+    CHECK( f.callbacks == 1 );
+    CHECK( f.records[0].condResult == 0xa );
+    CHECK( f.records[0].condCCount == 1 );
+    CHECK( f.records[0].condRCount == 1 );
     _destroy( &f );
 
     _init( &f, 4, 64, false );

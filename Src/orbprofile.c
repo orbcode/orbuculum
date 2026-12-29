@@ -557,6 +557,7 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     int c, optionIndex = 0;
     bool protExplicit = false;
     bool serverExplicit = false;
+    bool portExplicit = false;
 
     while ( ( c = getopt_long ( argc, argv, "ADd:e:Ef:hVI:MO:P:p:s:t:Tv:y:z:", _longOptions, &optionIndex ) ) != -1 )
 
@@ -671,6 +672,9 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
                 {
                     *a = 0;
                     r->options->port = atoi( ++a );
+
+                    /* Only a port that was really given counts, the default is always non-zero */
+                    portExplicit = ( r->options->port != 0 );
                 }
 
                 if ( !r->options->port )
@@ -736,6 +740,12 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     {
         genericsReport( V_ERROR, "Protocol (-p) must be given when server (-s) is given" EOL );
         return false;
+    }
+
+    /* A legacy ETM flow is served on the ETM legacy port, so that is the one to use unless told otherwise */
+    if ( ( r->options->protocol == PROT_ETM ) && !portExplicit )
+    {
+        r->options->port = NWCLIENT_ETM_SERVER_PORT;
     }
 
     if ( !r->options->elffile )

@@ -699,15 +699,14 @@ bool _processOptions( int argc, char *argv[] )
                 {
                     *a = 0;
                     options.port = atoi( ++a );
+
+                    /* Only a port that was really given counts, the default is always non-zero */
+                    portExplicit = ( options.port != 0 );
                 }
 
                 if ( !options.port )
                 {
                     options.port = NWCLIENT_SERVER_PORT;
-                }
-                else
-                {
-                    portExplicit = true;
                 }
 
                 break;

@@ -41,6 +41,7 @@ const char *evName[DWT_NUM_EVENTS] = {"CPI", "Exc", "Slp", "LSU", "Fld", "Cyc"};
 
 struct visitedAddr                           /* Structure for Hashmap of visited/observed addresses */
 {
+    uint32_t pc;                             /* Sampled address, which is the key for the hash */
     uint64_t visits;
     struct nameEntry *n;
 
@@ -57,6 +58,10 @@ struct reportLine
 enum Prot { PROT_OFLOW, PROT_ITM, PROT_UNKNOWN };
 const char *protString[] = {"OFLOW", "ITM", NULL};
 
+#define FN_UNKNOWN_STR "Unknown"             /* Name for samples that match no function */
+#define OUTFILE_TMP_SUFFIX ".tmp"            /* Added to the name of the live file while it is being written */
+#define EOF_POLL_INTERVAL_US (100000)        /* How often to look for more data in a file that is at its end */
+
 struct exceptionRecord                       /* Record of exception activity */
 
 {
@@ -68,6 +73,7 @@ struct exceptionRecord                       /* Record of exception activity */
     uint32_t maxDepth;
 
     /* Elements used in calcuation */
+    bool active;                             /* Are we inside this exception at the moment? */
     int64_t entryTime;
     int64_t thisTime;
     int64_t stealTime;
@@ -83,6 +89,7 @@ struct                                       /* Record for options, either defau
     bool outputExceptions;                   /* Set to include exceptions in output flow */
     bool forceITMSync;                       /* Must ITM start synced? */
     char *file;                              /* File host connection */
+    bool endTerminate;                       /* Terminate when the file is exhausted */
 
     uint32_t hwOutputs;                      /* What hardware outputs are enabled */
 
@@ -153,7 +160,8 @@ struct
     uint32_t interrupts;
     uint32_t sleeps;
     uint32_t notFound;
-    bool ending;                                       /* Flag to exit */
+    volatile sig_atomic_t ending;                      /* Flag to exit, which is set from the signal handler */
+    char *outfileTmp;                                  /* Name the live file is written under before it is moved into place */
 
 } _r;
 
@@ -189,14 +197,26 @@ int _addresses_sort_fn( void *a, void *b )
     return 0;
 }
 // ====================================================================================================
-int _routines_sort_fn( void *a, void *b )
+static int _cmpU32( uint32_t a, uint32_t b )
+
+/* Three-way compare. Subtraction is not used for this, as the result does not fit in an int */
 
 {
+    return ( a > b ) - ( a < b );
+}
+// ====================================================================================================
+int _routines_sort_fn( void *a, void *b )
+
+/* Put addresses into the order that the report is merged in, so the tests here have to match those in the merge */
+
+{
+    const struct nameEntry *na = ( ( struct visitedAddr * )a )->n;
+    const struct nameEntry *nb = ( ( struct visitedAddr * )b )->n;
     int r;
 
-    if ( ( options.reportFilenames ) && ( ( ( ( struct visitedAddr * )a )->n->fileindex ) && ( ( ( struct visitedAddr * )b )->n->fileindex ) ) )
+    if ( options.reportFilenames )
     {
-        r = ( ( int )( ( struct visitedAddr * )a )->n->fileindex ) - ( ( int )( ( struct visitedAddr * )b )->n->fileindex );
+        r = _cmpU32( na->fileindex, nb->fileindex );
 
         if ( r )
         {
@@ -204,20 +224,40 @@ int _routines_sort_fn( void *a, void *b )
         }
     }
 
-    r = ( ( int )( ( struct visitedAddr * )a )->n->functionindex ) - ( ( int )( ( struct visitedAddr * )b )->n->functionindex );
+    r = _cmpU32( na->functionindex, nb->functionindex );
 
     if ( r )
     {
         return r;
     }
 
-    return ( ( int )( ( struct visitedAddr * )a )->n->line ) - ( ( int )( ( struct visitedAddr * )b )->n->line );
+    return _cmpU32( na->line, nb->line );
+}
+// ====================================================================================================
+static const char *_functionName( uint32_t functionindex )
+
+/* Name for a function index, including the case where the sample matched nothing */
+
+{
+    return ( functionindex == NO_FUNCTION ) ? FN_UNKNOWN_STR : SymbolFunction( _r.s, functionindex );
+}
+// ====================================================================================================
+static bool _jsonToScreen( void )
+
+/* Is the JSON output going to the screen, in which case nothing else may be written to it? */
+
+{
+    return ( options.json ) && ( !strcmp( options.json, "-" ) );
 }
 // ====================================================================================================
 int _report_sort_fn( const void *a, const void *b )
 
 {
-    return ( ( struct reportLine * )b )->count - ( ( struct reportLine * )a )->count;
+    const uint64_t ca = ( ( const struct reportLine * )a )->count;
+    const uint64_t cb = ( ( const struct reportLine * )b )->count;
+
+    /* Largest count first */
+    return ( cb > ca ) - ( cb < ca );
 }
 // ====================================================================================================
 // ====================================================================================================
@@ -243,7 +283,8 @@ void _exitEx( int64_t ts )
     _r.er[_r.currentException].visits++;
     _r.er[_r.currentException].totalTime += _r.er[_r.currentException].thisTime;
 
-    /* Zero the entryTime as it's used to show when an exception is 'live' */
+    /* This exception is not live any more. A flag is used for that as an entryTime of zero is a legal time */
+    _r.er[_r.currentException].active = false;
     _r.er[_r.currentException].entryTime = 0;
 
     /* ...and account for this time */
@@ -303,7 +344,7 @@ void _handleException( struct excMsg *m, struct ITMDecoder *i )
     switch ( m->eventType )
     {
         case EXEVENT_ENTER:
-            if ( _r.er[m->exceptionNumber].entryTime != 0 )
+            if ( _r.er[m->exceptionNumber].active )
             {
                 /* We beleive we are already in this exception. This can happen when we've lost
                  * messages due to ITM overflow. Don't process the enter. Everything will get
@@ -323,6 +364,7 @@ void _handleException( struct excMsg *m, struct ITMDecoder *i )
 
             /* Now dip into this exception */
             _r.currentException = m->exceptionNumber;
+            _r.er[m->exceptionNumber].active = true;
             _r.er[m->exceptionNumber].entryTime = _r.timeStamp;
             _r.er[m->exceptionNumber].thisTime = 0;
             _r.er[m->exceptionNumber].stealTime = 0;
@@ -374,7 +416,8 @@ void _handleSW( struct ITMDecoder *i, struct ITMPacket *p )
 uint32_t _consolodateReport( struct reportLine **returnReport, uint32_t *returnReportLines )
 
 {
-    struct nameEntry *n;
+    /* Sleeping is not an address, so it stays out of the hash where a sampled pc could collide with it */
+    static struct nameEntry sleepEntry = { .fileindex = NO_FILE, .functionindex = FN_SLEEPING, .addr = FN_SLEEPING };
     struct visitedAddr *a;
 
     uint32_t reportLines = 0;
@@ -425,30 +468,7 @@ uint32_t _consolodateReport( struct reportLine **returnReport, uint32_t *returnR
         genericsExit( -1, "Out of memory" EOL );
     }
 
-    uint32_t addr = FN_SLEEPING;
-    HASH_FIND_INT( _r.addresses, &addr, a );
-
-    if ( a )
-    {
-        n = a->n;
-    }
-    else
-    {
-        a = ( struct visitedAddr * )calloc( 1, sizeof( struct visitedAddr ) );
-        MEMCHECKV( a );
-        a->visits = _r.sleeps;
-
-        n = ( struct nameEntry * )malloc( sizeof( struct nameEntry ) );
-        n->fileindex = NO_FILE;
-        n->functionindex = FN_SLEEPING;
-        n->addr = FN_SLEEPING;
-        n->line = 0;
-
-        a->n = n;
-        HASH_ADD_INT( _r.addresses, n->addr, a );
-    }
-
-    report[reportLines].n = n;
+    report[reportLines].n = &sleepEntry;
     report[reportLines].count = _r.sleeps;
     reportLines++;
     total += _r.sleeps;
@@ -530,7 +550,7 @@ static void _outputJson( FILE *f, uint32_t total, uint32_t reportLines, struct r
             assert( jsonElement );
             cJSON_AddItemToObject( jsonTableEntry, "filename", jsonElement );
 
-            jsonElement = cJSON_CreateString(  d ? d : SymbolFunction( _r.s, report[n].n->functionindex ) );
+            jsonElement = cJSON_CreateString(  d ? d : _functionName( report[n].n->functionindex ) );
             assert( jsonElement );
             cJSON_AddItemToObject( jsonTableEntry, "function", jsonElement );
 
@@ -587,6 +607,9 @@ static void _outputJson( FILE *f, uint32_t total, uint32_t reportLines, struct r
     opString = cJSON_PrintUnformatted( jsonStore );
     cJSON_Delete( jsonStore );
     fprintf( f, "%s" EOL, opString );
+
+    /* Something is probably reading this as it is written, so do not leave the record in a buffer */
+    fflush( f );
     free( opString );
 }
 
@@ -611,6 +634,42 @@ static const char *ExceptionNames[] =
 };
 
 // ====================================================================================================
+static void _writeRecord( FILE *f, const char *name, bool withLine, uint32_t line, uint32_t percentage )
+
+/* Write one record to a live or historic file. The name is quoted if it would otherwise break the CSV, which */
+/* demangled C++ names do as they can hold commas.                                                           */
+
+{
+    const bool quote = ( strpbrk( name, ",\"\r\n" ) != NULL );
+
+    if ( quote )
+    {
+        fputc( '"', f );
+    }
+
+    for ( const char *c = name; *c; c++ )
+    {
+        if ( *c == '"' )
+        {
+            fputc( '"', f );
+        }
+
+        fputc( *c, f );
+    }
+
+    if ( withLine )
+    {
+        fprintf( f, "::%" PRIu32, line );
+    }
+
+    if ( quote )
+    {
+        fputc( '"', f );
+    }
+
+    fprintf( f, ",%3" PRIu32 ".%02" PRIu32 EOL, percentage / 100, percentage % 100 );
+}
+// ====================================================================================================
 static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine *report, int64_t lastTime )
 
 /* Produce the output */
@@ -625,10 +684,11 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
     FILE *q = NULL;
     uint32_t printed = 0;
 
-    /* This is the file retaining the current samples */
+    /* This is the file retaining the current samples. It is written under another name and moved into */
+    /* place when it is complete, so that whatever reads it never sees it empty or part written.       */
     if ( options.outfile )
     {
-        p = fopen( options.outfile, "w" );
+        p = fopen( _r.outfileTmp, "w" );
     }
 
     /* This is the file containing the historic samples */
@@ -665,11 +725,11 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
 
                     if ( ( options.lineDisaggregation ) && ( report[n].n->line ) )
                     {
-                        genericsFPrintf( stdout, C_SUPPORT2 "%s" C_RESET "::" C_CONTEXT "%d" EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ), report[n].n->line );
+                        genericsFPrintf( stdout, C_SUPPORT2 "%s" C_RESET "::" C_CONTEXT "%d" EOL, d ? d : _functionName( report[n].n->functionindex ), report[n].n->line );
                     }
                     else
                     {
-                        genericsFPrintf( stdout, C_SUPPORT2 "%s" C_RESET EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ) );
+                        genericsFPrintf( stdout, C_SUPPORT2 "%s" C_RESET EOL, d ? d : _functionName( report[n].n->functionindex ) );
                     }
 
                     printed++;
@@ -678,31 +738,17 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
                 /* Write to current and historical data files if appropriate */
                 if ( percentage >= CUTOFF )
                 {
-                    if ( !options.lineDisaggregation )
-                    {
-                        if ( ( p ) && ( n < options.maxRoutines ) )
-                        {
-                            fprintf( p, "%s,%3d.%02d" EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ), percentage / 100, percentage % 100 );
-                        }
+                    const char *name = d ? d : _functionName( report[n].n->functionindex );
 
-                        if ( q )
-                        {
-                            fprintf( q, "%s,%3d.%02d" EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ), percentage / 100, percentage % 100 );
-                        }
-                    }
-                    else
+                    if ( ( p ) && ( n < options.maxRoutines ) )
                     {
-                        if ( ( p ) && ( n < options.maxRoutines ) )
-                        {
-                            fprintf( p, "%s::%d,%3d.%02d" EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ), report[n].n->line, percentage / 100, percentage % 100 );
-                        }
-
-                        if ( q )
-                        {
-                            fprintf( q, "%s::%d,%3d.%02d" EOL, d ? d : SymbolFunction( _r.s, report[n].n->functionindex ), report[n].n->line, percentage / 100, percentage % 100 );
-                        }
+                        _writeRecord( p, name, options.lineDisaggregation, report[n].n->line, percentage );
                     }
 
+                    if ( q )
+                    {
+                        _writeRecord( q, name, options.lineDisaggregation, report[n].n->line, percentage );
+                    }
 
                 }
             }
@@ -716,6 +762,15 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
     if ( p )
     {
         fclose( p );
+#ifdef WIN32
+        /* Windows will not rename over the top of a file that is already there */
+        remove( options.outfile );
+#endif
+
+        if ( rename( _r.outfileTmp, options.outfile ) )
+        {
+            genericsReport( V_WARN, "Could not update %s" EOL, options.outfile );
+        }
     }
 
     if ( q )
@@ -768,12 +823,19 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
                     snprintf( exceptionName, sizeof( exceptionName ), "(IRQ %d)", e - 16 );
                 }
 
-                const float util_percent = ( float )_r.er[e].totalTime / ( _r.timeStamp - _r.lastReportTicks ) * 100.0f;
-                genericsFPrintf( stdout, C_DATA "%3" PRId32 " %-14s" C_RESET " | " C_DATA "%8" PRIu64 C_RESET " |" C_DATA " %5"
-                                 PRIu32 C_RESET " | "C_DATA " %9" PRIu64 C_RESET "  |" C_DATA "%6.1f" C_RESET " |  " C_DATA "%9" PRIu64 C_RESET " | " C_DATA "%9" PRIu64 C_RESET "  | " C_DATA" %9" PRIu64 C_RESET " | " C_DATA "%9"
-                                 PRIu64 C_RESET EOL,
+                /* Without timestamps from the target there are no ticks to take a percentage of */
+                const uint64_t intervalTicks = _r.timeStamp - _r.lastReportTicks;
+                const float util_percent = intervalTicks ? ( ( float )_r.er[e].totalTime / intervalTicks * 100.0f ) : 0.0f;
+                genericsFPrintf( stdout, C_DATA "%3" PRIu32 " %-14s" C_RESET " | " C_DATA "%8" PRIu64 C_RESET " |" C_DATA " %5"
+                                 PRIu32 C_RESET " | "C_DATA " %9" PRId64 C_RESET "  |" C_DATA "%6.1f" C_RESET " |  " C_DATA "%9" PRIu64 C_RESET " | " C_DATA "%9" PRId64 C_RESET "  | " C_DATA" %9" PRId64 C_RESET " | " C_DATA "%9"
+                                 PRId64 C_RESET EOL,
                                  e, exceptionName, _r.er[e].visits, _r.er[e].maxDepth, _r.er[e].totalTime, util_percent, _r.er[e].totalTime / _r.er[e].visits, _r.er[e].minTime, _r.er[e].maxTime, _r.er[e].maxWallTime );
             }
+        }
+
+        if ( _r.timeStamp == ( uint64_t )_r.lastReportTicks )
+        {
+            genericsFPrintf( stdout, EOL "No timestamps received, so there are no tick measurements. Enable timestamps on the target." EOL );
         }
     }
 
@@ -784,11 +846,11 @@ static void _outputTop( uint32_t total, uint32_t reportLines, struct reportLine 
                      ( _r.HWPkt != ITMDecoderGetStats( &_r.i )->HWPkt ) ? C_HW_IND "H" : C_RESET "-" );
 
     if ( ( _r.lastReportTicks ) && ( lastTime != _r.lastReportus ) )
-        genericsFPrintf( stdout, "Interval = " C_DATA "%" PRIu64 "ms " C_RESET "/ "C_DATA "%" PRIu64 C_RESET " (~" C_DATA "%" PRIu64 C_RESET " Ticks/ms)" EOL,
+        genericsFPrintf( stdout, "Interval = " C_DATA "%" PRId64 "ms " C_RESET "/ "C_DATA "%" PRIu64 C_RESET " (~" C_DATA "%" PRIu64 C_RESET " Ticks/ms)" EOL,
                          ( ( lastTime - _r.lastReportus ) ) / 1000, _r.timeStamp - _r.lastReportTicks, ( ( _r.timeStamp - _r.lastReportTicks ) * 1000 ) / ( lastTime - _r.lastReportus ) );
     else
     {
-        genericsFPrintf( stdout, C_RESET "Interval = " C_DATA "%" PRIu64 C_RESET "ms" EOL, ( ( lastTime - _r.lastReportus ) ) / 1000 );
+        genericsFPrintf( stdout, C_RESET "Interval = " C_DATA "%" PRId64 C_RESET "ms" EOL, ( ( lastTime - _r.lastReportus ) ) / 1000 );
     }
 
     genericsReport( V_INFO, "         Ovf=%3d  ITMSync=%3d ITMErrors=%3d" EOL,
@@ -824,18 +886,25 @@ void _handlePCSample( struct pcSampleMsg *m, struct ITMDecoder *i )
             struct nameEntry n;
 
             /* Find a matching name record if there is one */
-            SymbolLookup( _r.s, m->pc, &n );
+            if ( !SymbolLookup( _r.s, m->pc, &n ) )
+            {
+                /* Nothing matches, so do not let this be credited to whatever is at index 0 */
+                n.fileindex = NO_FILE;
+                n.functionindex = NO_FUNCTION;
+                n.line = 0;
+            }
 
-            /* This is a new entry - record it */
+            /* This is a new entry - record it against the sampled pc, which is what it is looked up by */
 
             a = ( struct visitedAddr * )calloc( 1, sizeof( struct visitedAddr ) );
             MEMCHECKV( a );
             a->visits = 1;
+            a->pc = m->pc;
 
             a->n = ( struct nameEntry * )malloc( sizeof( struct nameEntry ) );
             MEMCHECKV( a->n );
             memcpy( a->n, &n, sizeof( struct nameEntry ) );
-            HASH_ADD_INT( _r.addresses, n->addr, a );
+            HASH_ADD_INT( _r.addresses, pc, a );
         }
     }
 }
@@ -942,6 +1011,7 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -t, --tag:          <stream> Which OFLOW tag to use (normally 1)" EOL );
     genericsFPrintf( stderr, "    -v, --verbose:      <level> Verbose mode 0(errors)..3(debug)" EOL );
     genericsFPrintf( stderr, "    -V, --version:      Print version and exit" EOL );
+    genericsFPrintf( stderr, "    -x, --eof:          When reading from file, report and terminate at end of file" EOL );
     genericsFPrintf( stderr, EOL "Environment Variables;" EOL );
     genericsFPrintf( stderr, "  OBJDUMP: to use non-standard obbdump binary" EOL );
 }
@@ -955,7 +1025,7 @@ void _printVersion( void )
 static struct option _longOptions[] =
 {
     {"cut-after", required_argument, NULL, 'c'},
-    {"no-demangle", required_argument, NULL, 'D'},
+    {"no-demangle", no_argument, NULL, 'D'},
     {"del-prefix", required_argument, NULL, 'd'},
     {"elf-file", required_argument, NULL, 'e'},
     {"exceptions", no_argument, NULL, 'E'},
@@ -978,8 +1048,28 @@ static struct option _longOptions[] =
     {"tag", required_argument, NULL, 't'},
     {"verbose", required_argument, NULL, 'v'},
     {"version", no_argument, NULL, 'V'},
+    {"eof", no_argument, NULL, 'x'},
     {NULL, no_argument, NULL, 0}
 };
+// ====================================================================================================
+static bool _parseNumber( const char *str, long min, long max, long *result )
+
+/* Get a whole number in a range from an option argument, with no trailing junk */
+
+{
+    char *end;
+
+    errno = 0;
+    long v = strtol( str, &end, 0 );
+
+    if ( ( end == str ) || ( *end ) || ( errno ) || ( v < min ) || ( v > max ) )
+    {
+        return false;
+    }
+
+    *result = v;
+    return true;
+}
 // ====================================================================================================
 errcode _processOptions( int argc, char *argv[] )
 
@@ -987,13 +1077,21 @@ errcode _processOptions( int argc, char *argv[] )
     int c, optionIndex = 0;
     bool protExplicit = false;
     bool serverExplicit = false;
+    bool portExplicit = false;
+    long num;
 
-    while ( ( c = getopt_long ( argc, argv, "c:d:DEe:f:g:hVI:j:lMnO:o:p:P:r:Rs:t:v:", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "c:d:DEe:f:g:hVI:j:lMnO:o:p:P:r:Rs:t:v:x", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
             case 'c':
-                options.cutscreen = atoi( optarg );
+                if ( !_parseNumber( optarg, 0, INT32_MAX, &num ) )
+                {
+                    genericsReport( V_ERROR, "Number of lines to cut after is out of range" EOL );
+                    return ERR;
+                }
+
+                options.cutscreen = num;
                 break;
 
             // ------------------------------------
@@ -1028,7 +1126,14 @@ errcode _processOptions( int argc, char *argv[] )
 
             // ------------------------------------
             case 'I':
-                options.displayInterval = ( int64_t ) ( atof( optarg ) ) * 1000;
+                options.displayInterval = ( int64_t ) ( atof( optarg ) * 1000 );
+
+                if ( options.displayInterval <= 0 )
+                {
+                    genericsReport( V_ERROR, "Display interval is out of range" EOL );
+                    return ERR;
+                }
+
                 break;
 
             // ------------------------------------
@@ -1043,7 +1148,13 @@ errcode _processOptions( int argc, char *argv[] )
 
             // ------------------------------------
             case 'r':
-                options.maxRoutines = atoi( optarg );
+                if ( !_parseNumber( optarg, 1, INT32_MAX, &num ) )
+                {
+                    genericsReport( V_ERROR, "Number of routines is out of range" EOL );
+                    return ERR;
+                }
+
+                options.maxRoutines = num;
                 break;
 
             // ------------------------------------
@@ -1118,7 +1229,13 @@ errcode _processOptions( int argc, char *argv[] )
 
             // ------------------------------------
             case 't':
-                options.tag = atoi( optarg );
+                if ( !_parseNumber( optarg, 1, 255, &num ) )
+                {
+                    genericsReport( V_ERROR, "tag out of range" EOL );
+                    return ERR;
+                }
+
+                options.tag = num;
                 break;
 
             // ------------------------------------
@@ -1143,6 +1260,9 @@ errcode _processOptions( int argc, char *argv[] )
                 {
                     *a = 0;
                     options.port = atoi( ++a );
+
+                    /* Only a port that was really given counts, the default is always non-zero */
+                    portExplicit = ( options.port != 0 );
                 }
 
                 if ( !options.port )
@@ -1153,14 +1273,19 @@ errcode _processOptions( int argc, char *argv[] )
                 break;
 
             // ------------------------------------
+            case 'x':
+                options.endTerminate = true;
+                break;
+
+            // ------------------------------------
             case 'h':
                 _printHelp( argv[0] );
-                return ERR;
+                exit( 0 );
 
             // ------------------------------------
             case 'V':
                 _printVersion();
-                return ERR;
+                exit( 0 );
 
             // ------------------------------------
             case '?':
@@ -1189,6 +1314,12 @@ errcode _processOptions( int argc, char *argv[] )
         return ERR;
     }
 
+    /* ITM is served on the legacy port, so that is the one to use unless told otherwise */
+    if ( ( options.protocol == PROT_ITM ) && !portExplicit )
+    {
+        options.port = NWCLIENT_SERVER_PORT;
+    }
+
     if ( !options.elffile )
     {
         genericsReport( V_ERROR, "Elf File not specified" EOL );
@@ -1200,7 +1331,7 @@ errcode _processOptions( int argc, char *argv[] )
     if ( options.file )
     {
         genericsReport( V_INFO, "Pace Delay       : %dus" EOL, options.paceDelay );
-        genericsReport( V_INFO, "Input File       : %s", options.file );
+        genericsReport( V_INFO, "Input File       : %s%s" EOL, options.file, options.endTerminate ? " (Terminate on exhaustion)" : "" );
     }
     else
     {
@@ -1211,7 +1342,7 @@ errcode _processOptions( int argc, char *argv[] )
     genericsReport( V_INFO, "Elf File         : %s" EOL, options.elffile );
     genericsReport( V_INFO, "ForceSync        : %s" EOL, options.forceITMSync ? "true" : "false" );
     genericsReport( V_INFO, "C++ Demangle     : %s" EOL, options.demangle ? "true" : "false" );
-    genericsReport( V_INFO, "Display Interval : %d ms" EOL, options.displayInterval / 1000 );
+    genericsReport( V_INFO, "Display Interval : %" PRId64 " ms" EOL, options.displayInterval / 1000 );
     genericsReport( V_INFO, "Log File         : %s" EOL, options.logfile ? options.logfile : "None" );
     genericsReport( V_INFO, "Objdump options  : %s" EOL, options.odoptions ? options.odoptions : "None" );
 
@@ -1228,6 +1359,12 @@ errcode _processOptions( int argc, char *argv[] )
         default:
             genericsReport( V_ERROR, "Decoding unknown" EOL );
             return ERR;
+    }
+
+    if ( ( options.endTerminate ) && ( !options.file ) )
+    {
+        genericsReport( V_ERROR, "Terminate at end of file only makes sense when input is from a file" EOL );
+        return ERR;
     }
 
     if ( ( options.paceDelay ) && ( !options.file ) )
@@ -1261,6 +1398,41 @@ static void _OFLOWpacketRxed ( struct OFLOWFrame *p, void *param )
 
 // ====================================================================================================
 
+static void _resetDecodeState( void )
+
+/* Put everything that follows the flow back to its starting state. This is needed for every new connection, */
+/* as whatever was half received, or was in progress on the target, has nothing to do with what comes next.  */
+
+{
+    /* Drop any packet that was part received, which the init on its own leaves in progress */
+    ITMDecoderForceSync( &_r.i, false );
+    ITMDecoderInit( &_r.i, options.forceITMSync );
+
+    memset( &_r.c, 0, sizeof( _r.c ) );
+    OFLOWInit( &_r.c );
+
+    /* The sequencer gets a new buffer each time it is initialised, so let the old one go first */
+    free( _r.d.pbuffer );
+    MSGSeqInit( &_r.d, &_r.i, MSG_REORDER_BUFLEN );
+
+    if ( !_r.d.pbuffer )
+    {
+        genericsExit( -1, "Out of memory" EOL );
+    }
+
+    _flushHash();
+    memset( _r.er, 0, sizeof( _r.er ) );
+    memset( _r.dwt_event_acc, 0, sizeof( _r.dwt_event_acc ) );
+    _r.currentException = NO_EXCEPTION;
+    _r.erDepth = 0;
+    _r.sleeps = 0;
+    _r.timeStamp = 0;
+    _r.lastReportTicks = 0;
+
+    /* The decoder statistics were zeroed, so the copies they are compared against have to follow */
+    _r.ITMoverflows = _r.SWPkt = _r.TSPkt = _r.HWPkt = 0;
+}
+// ====================================================================================================
 static struct Stream *_openStream( void )
 {
     if ( options.file != NULL )
@@ -1342,9 +1514,38 @@ int main( int argc, char *argv[] )
 
 
     /* Reset the handlers before we start */
-    ITMDecoderInit( &_r.i, options.forceITMSync );
-    OFLOWInit( &_r.c );
-    MSGSeqInit( &_r.d, &_r.i, MSG_REORDER_BUFLEN );
+    _resetDecodeState();
+
+    /* Find out now if the output files can be written, and not on every interval with nothing said */
+    if ( options.outfile )
+    {
+        _r.outfileTmp = ( char * )malloc( strlen( options.outfile ) + sizeof( OUTFILE_TMP_SUFFIX ) );
+        MEMCHECK( _r.outfileTmp, -ENOMEM );
+        strcpy( _r.outfileTmp, options.outfile );
+        strcat( _r.outfileTmp, OUTFILE_TMP_SUFFIX );
+
+        FILE *t = fopen( _r.outfileTmp, "w" );
+
+        if ( !t )
+        {
+            genericsExit( -ENOENT, "Couldn't open output file %s" EOL, _r.outfileTmp );
+        }
+
+        fclose( t );
+        remove( _r.outfileTmp );
+    }
+
+    if ( options.logfile )
+    {
+        FILE *t = fopen( options.logfile, "a" );
+
+        if ( !t )
+        {
+            genericsExit( -ENOENT, "Couldn't open record file %s" EOL, options.logfile );
+        }
+
+        fclose( t );
+    }
 
     /* This ensures the signal handler gets called */
     if ( SIG_ERR == signal( SIGINT, _intHandler ) )
@@ -1359,7 +1560,7 @@ int main( int argc, char *argv[] )
     /* Open file for JSON output if we have one */
     if ( options.json )
     {
-        if ( options.json[0] == '-' )
+        if ( _jsonToScreen() )
         {
             _r.jsonfile = stdout;
         }
@@ -1393,13 +1594,13 @@ int main( int argc, char *argv[] )
 
         alreadyReported = false;
 
-        if ( ( !options.json ) || ( options.json[0] != '-' ) )
+        if ( !_jsonToScreen() )
         {
             genericsFPrintf( stderr, CLEAR_SCREEN "Connected..." EOL );
         }
 
-        /* ...just in case we have any readings from a previous incantation */
-        _flushHash( );
+        /* ...just in case we have any state or readings from a previous incantation */
+        _resetDecodeState();
 
         thisTime = _r.lastReportus = _timestamp();
 
@@ -1429,7 +1630,17 @@ int main( int argc, char *argv[] )
 
             if ( receiveResult == RECEIVE_RESULT_EOF )
             {
-                /* We are at EOF, hopefully next loop will get more data. */
+                if ( options.endTerminate )
+                {
+                    /* Nothing more is coming, so report what there is and leave */
+                    _r.ending = true;
+                }
+                else
+                {
+                    /* Hopefully a later loop will get more data, but don't spin while waiting for it */
+                    usleep( ( remainTime < EOF_POLL_INTERVAL_US ) ? remainTime : EOF_POLL_INTERVAL_US );
+                    thisTime = _timestamp();
+                }
             }
 
             /* Check to make sure our symbols are still appropriate */
@@ -1451,14 +1662,15 @@ int main( int argc, char *argv[] )
                         break;
 
                     case SYMBOL_UNSPECIFIED:
-                        genericsExit( -1, "Unknown error in symbol subsystem" EOL );
+                        /* Most likely the file was caught while it was being rebuilt, so this is not the end */
+                        genericsReport( V_WARN, "Elf file could not be read, will try again" EOL );
                         break;
 
                     default:
                         break;
                 }
 
-                if ( SYMBOL_NOELF == r )
+                if ( SYMBOL_OK != r )
                 {
                     usleep( 1000000L );
                     continue;
@@ -1494,7 +1706,8 @@ int main( int argc, char *argv[] )
             }
 
             /* See if its time to post-process it */
-            if ( receiveResult == RECEIVE_RESULT_TIMEOUT || remainTime <= 0 )
+            if ( ( receiveResult == RECEIVE_RESULT_TIMEOUT ) || ( remainTime <= 0 ) ||
+                    ( ( receiveResult == RECEIVE_RESULT_EOF ) && options.endTerminate ) )
             {
                 /* Create the report that we will output */
                 total = _consolodateReport( &report, &reportLines );
@@ -1504,7 +1717,7 @@ int main( int argc, char *argv[] )
                     _outputJson( _r.jsonfile, total, reportLines, report, thisTime );
                 }
 
-                if ( ( !options.json ) || ( options.json[0] != '-' ) )
+                if ( !_jsonToScreen() )
                 {
                     _outputTop( total, reportLines, report, thisTime );
                 }
@@ -1565,6 +1778,12 @@ int main( int argc, char *argv[] )
         genericsReport( V_ERROR, "Read failed" EOL );
     }
 
-    return -ESRCH;
+    if ( ( _r.jsonfile ) && ( _r.jsonfile != stdout ) )
+    {
+        fclose( _r.jsonfile );
+    }
+
+    /* Leaving because we were asked to, by CTRL-C or by the end of the file, is not an error */
+    return _r.ending ? 0 : -ESRCH;
 }
 // ====================================================================================================
