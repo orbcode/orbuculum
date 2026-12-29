@@ -640,13 +640,11 @@ $ orbmortem -P ETM4 -S 1 -e firmware.elf -f capture.oflow -E -o report.txt
 | `-e`, `--elf-file`      | filename   | ELF file for symbols and source                                         |
 | `-E`, `--eof`           |            | When reading from a file, terminate at the end and do not wait for more |
 | `-o`, `--output-file`   | filename   | No screen; decode the file given with `-f`, write the report here and exit |
-| `-O`, `--objdump-opts`  | options    | Options to pass directly to objdump                                     |
 | `-P`, `--trace-proto`   | protocol   | `ETM3.5` (default), `ETM4` or `MTB`                                     |
 | `-S`, `--spec-depth`    | number     | Maximum speculation depth of an ETMv4 source, which is the value of its `TRCIDR8` register (default 0). It is needed if the source cancels trace that it has already sent, and is harmless if it does not. The Cortex-M7 that we test with reports 1 |
 | `-W`, `--wfx-branch`    |            | WFI and WFE are traced as branches (ETMv4 sources with `TRCIDR2.WFXMODE` set) |
 
-Reading from a file with `-f` is also how the contents of an Embedded Trace Buffer are decoded. The `OBJDUMP`
-environment variable names a non-standard objdump binary to use.
+Reading from a file with `-f` is also how the contents of an Embedded Trace Buffer are decoded.
 
 Examples of `-C` are;
 

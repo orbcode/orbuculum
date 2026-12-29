@@ -56,7 +56,6 @@ struct Options
     bool demangle;                      /* Indicator that C++ should be demangled */
 
     char *elffile;                      /* File to use for symbols etc. */
-    char *odoptions;                    /* Options to pass directly to objdump */
 
     int buflen;                         /* Length of post-mortem buffer, in bytes */
     int tag;                            /* which OFLOW stream are we decoding? */
@@ -205,7 +204,6 @@ static void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -h, --help:         This help" EOL );
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
     genericsFPrintf( stderr, "    -o, --output-file:  <filename> Non-interactive; decode the file given with -f, write report to <filename> and exit" EOL );
-    genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
     genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ETM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -P, --trace-proto:  { " );
 
@@ -223,8 +221,6 @@ static void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -W, --wfx-branch:   WFI and WFE are traced as branches (ETMv4 sources with TRCIDR2.WFXMODE set)" EOL );
     genericsFPrintf( stderr, EOL "(Legacy protocol will connect one port higher than that set in -s)" EOL );
     genericsFPrintf( stderr,     "(This will automatically select the second output stream from orbuculum.)" EOL );
-    genericsFPrintf( stderr, EOL "Environment Variables;" EOL );
-    genericsFPrintf( stderr, "  OBJDUMP: to use non-standard objdump binary" EOL );
 }
 // ====================================================================================================
 void _printVersion( void )
@@ -247,7 +243,6 @@ static struct option _longOptions[] =
     {"no-colour", no_argument, NULL, 'M'},
     {"no-color", no_argument, NULL, 'M'},
     {"output-file", required_argument, NULL, 'o'},
-    {"objdump-opts", required_argument, NULL, 'O'},
     {"trace-proto", required_argument, NULL, 'P'},
     {"protocol", required_argument, NULL, 'p'},
     {"server", required_argument, NULL, 's'},
@@ -267,7 +262,7 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     bool serverExplicit = false;
     bool portExplicit = false;
 
-    while ( ( c = getopt_long ( argc, argv, "Ab:C:Dd:Ee:f:hVMo:O:p:P:s:S:t:v:wW", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "Ab:C:Dd:Ee:f:hVMo:p:P:s:S:t:v:wW", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
@@ -332,11 +327,6 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
             // ------------------------------------
             case 'o':
                 r->options->reportFile = optarg;
-                break;
-
-            // ------------------------------------
-            case 'O':
-                r->options->odoptions = optarg;
                 break;
 
             // ------------------------------------

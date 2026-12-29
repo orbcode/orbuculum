@@ -195,7 +195,6 @@ executable('orbtrace',
     sources: [
         'Src/orbtrace.c',
         'Src/orbtraceIf.c',
-        'Src/symbols.c',
         git_version_info_h,
     ],
     include_directories: incdirs,
