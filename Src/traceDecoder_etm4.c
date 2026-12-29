@@ -112,7 +112,8 @@ struct ETM4DecodeState
     bool cc_follows;
     bool ccUnknown;
     bool cycleCountUnknown;
-    bool ccCommitPresent;    uint8_t ccFormat;
+    bool ccCommitPresent;
+    uint8_t ccFormat;
     uint8_t idx;                 /* Payload byte index for the current section. */
     uint64_t value;              /* Generic variable-length field assembly. */
     uint64_t cntUpdate;
@@ -170,10 +171,12 @@ static enum TRACE_ETM4protoState _returnIdle( const struct ETM4DecodeState *j )
 static uint64_t _fieldMask( unsigned width, unsigned offset )
 {
     assert( width > 0 && width <= 64 && offset < 64 && width + offset <= 64 );
+
     if ( width == 64 )
     {
         return UINT64_MAX;
     }
+
     return ( ( UINT64_C( 1 ) << width ) - 1 ) << offset;
 }
 
@@ -217,11 +220,13 @@ static void _p0Element( struct ETM4DecodeState *j, struct TRACECPUState *cpu )
 {
     j->nextrhkey = ( j->nextrhkey + 1 ) % j->p0KeyMax;
     j->spec++;
+
     if ( j->spec > j->maxSpecDepth )
     {
         _commitElement( cpu, 1 );
         j->spec--;
     }
+
     _syncP0State( j, cpu );
 }
 
@@ -255,10 +260,12 @@ static bool _handleQ( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
 {
     cpu->qCount = unknown ? 0 : count;
     cpu->qUnknown = unknown;
+
     if ( !unknown )
     {
         cpu->instCount += count;
     }
+
     _stateChange( cpu, EV_CH_Q );
     _p0Element( j, cpu );
     return true;
@@ -271,7 +278,7 @@ static uint32_t _condNextKey( const struct ETM4DecodeState *j, uint32_t key )
 
 static bool _condKeyValid( const struct ETM4DecodeState *j, uint64_t key )
 {
-    return key < (uint64_t)j->condKeyMax + j->condSpecialKeys;
+    return key < ( uint64_t )j->condKeyMax + j->condSpecialKeys;
 }
 
 static void _beginConditional( struct ETM4DecodeState *j, struct TRACECPUState *cpu )
@@ -301,6 +308,7 @@ static bool _conditionalTokenResult( const struct ETM4DecodeState *j,
         {
             return false;
         }
+
         *result = token;
         return true;
     }
@@ -308,22 +316,42 @@ static bool _conditionalTokenResult( const struct ETM4DecodeState *j,
     if ( width == 2 )
     {
         static const uint32_t apsr[3] = { 0x2, 0x8, 0x6 };
-        if ( token >= 3 ) return false;
+
+        if ( token >= 3 )
+        {
+            return false;
+        }
+
         *result = apsr[token];
         return true;
     }
 
     if ( width == 4 )
     {
-        if ( ( token & 3 ) != 3 ) return false;
+        if ( ( token & 3 ) != 3 )
+        {
+            return false;
+        }
+
         switch ( token )
         {
-            case 0x3: *result = 0xa; return true; /* N and C set. */
-            case 0x7: *result = 0x0; return true; /* No flags set. */
-            case 0xb: *result = 0x4; return true; /* Z set. */
-            default: return false;
+            case 0x3:
+                *result = 0xa;
+                return true; /* N and C set. */
+
+            case 0x7:
+                *result = 0x0;
+                return true; /* No flags set. */
+
+            case 0xb:
+                *result = 0x4;
+                return true; /* Z set. */
+
+            default:
+                return false;
         }
     }
+
     return false;
 }
 
@@ -339,6 +367,7 @@ static void _conditionalResult( struct ETM4DecodeState *j, struct TRACECPUState 
     {
         j->condRKey = key;
     }
+
     cpu->condRCount++;
     cpu->condResult = result;
     cpu->condCKey = j->condCKey;
@@ -350,7 +379,8 @@ static void _resolveConditional( struct ETM4DecodeState *j, struct TRACECPUState
     do
     {
         _conditionalC( j, cpu );
-    } while ( j->condCKey != j->condRKey );
+    }
+    while ( j->condCKey != j->condRKey );
 }
 
 static bool _conditionalEvent( struct ETM4DecodeState *j, struct TRACECPUState *cpu )
@@ -425,10 +455,12 @@ static bool _completeAddress( struct ETM4DecodeState *j, struct TRACECPUState *c
     {
         cpu->exception = j->exceptionType;
         cpu->serious = j->exceptionSerious;
+
         if ( j->addressEmit )
         {
             _stateChange( cpu, EV_CH_ADDRESS );
         }
+
         _stateChange( cpu, EV_CH_EX_ENTRY );
 
         /* An Exception element is a P0 element, like any other (IHI0064H.a 5.2.6) */
@@ -464,6 +496,7 @@ static void _beginAddress( struct ETM4DecodeState *j, enum InstSet inst,
     uint64_t base = j->q[0].addr;
 
     _pushQ( j, zeroAddress ? 0 : base, inst );
+
     if ( zeroAddress )
     {
         /* A 64-bit Long Address replaces the complete address. */
@@ -474,6 +507,7 @@ static void _beginAddress( struct ETM4DecodeState *j, enum InstSet inst,
         /* A 32-bit Long Address replaces only the low word. */
         j->q[0].addr &= ~UINT64_C( 0xffffffff );
     }
+
     j->q[0].addr &= ~( inst == IS0 ? UINT64_C( 3 ) : UINT64_C( 1 ) );
     j->haveContext = withContext;
     j->idx = 0;
@@ -553,30 +587,70 @@ static void _startTraceInfo( struct ETM4DecodeState *j, struct TRACECPUState *cp
 }
 
 static enum TRACE_ETM4protoState _nextInfoState( const struct ETM4DecodeState *j,
-                                                  enum TRACE_ETM4protoState current )
+        enum TRACE_ETM4protoState current )
 {
     switch ( current )
     {
         case TRACE_GET_INFO_PLCTL:
-            if ( j->plctl & 0x01 ) return TRACE_GET_INFO_INFO;
-            if ( j->plctl & 0x02 ) return TRACE_GET_INFO_KEY;
-            if ( j->plctl & 0x04 ) return TRACE_GET_INFO_SPEC;
-            if ( j->plctl & 0x08 ) return TRACE_GET_INFO_CYCT;
+                    if ( j->plctl & 0x01 )
+                {
+                    return TRACE_GET_INFO_INFO;
+                }
+
+            if ( j->plctl & 0x02 )
+            {
+                return TRACE_GET_INFO_KEY;
+            }
+
+            if ( j->plctl & 0x04 )
+            {
+                return TRACE_GET_INFO_SPEC;
+            }
+
+            if ( j->plctl & 0x08 )
+            {
+                return TRACE_GET_INFO_CYCT;
+            }
+
             return _returnIdle( j );
 
         case TRACE_GET_INFO_INFO:
-            if ( j->plctl & 0x02 ) return TRACE_GET_INFO_KEY;
-            if ( j->plctl & 0x04 ) return TRACE_GET_INFO_SPEC;
-            if ( j->plctl & 0x08 ) return TRACE_GET_INFO_CYCT;
+            if ( j->plctl & 0x02 )
+            {
+                return TRACE_GET_INFO_KEY;
+            }
+
+            if ( j->plctl & 0x04 )
+            {
+                return TRACE_GET_INFO_SPEC;
+            }
+
+            if ( j->plctl & 0x08 )
+            {
+                return TRACE_GET_INFO_CYCT;
+            }
+
             return _returnIdle( j );
 
         case TRACE_GET_INFO_KEY:
-            if ( j->plctl & 0x04 ) return TRACE_GET_INFO_SPEC;
-            if ( j->plctl & 0x08 ) return TRACE_GET_INFO_CYCT;
+            if ( j->plctl & 0x04 )
+            {
+                return TRACE_GET_INFO_SPEC;
+            }
+
+            if ( j->plctl & 0x08 )
+            {
+                return TRACE_GET_INFO_CYCT;
+            }
+
             return _returnIdle( j );
 
         case TRACE_GET_INFO_SPEC:
-            if ( j->plctl & 0x08 ) return TRACE_GET_INFO_CYCT;
+            if ( j->plctl & 0x08 )
+            {
+                return TRACE_GET_INFO_CYCT;
+            }
+
             return _returnIdle( j );
 
         default:
@@ -608,7 +682,7 @@ static bool _infoByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
         return false;
     }
 
-    j->value |= (uint64_t)data << ( j->idx * 7 );
+    j->value |= ( uint64_t )data << ( j->idx * 7 );
     j->idx++;
 
     if ( !last && !( current == TRACE_GET_INFO_CYCT && j->idx >= 2 ) )
@@ -619,7 +693,7 @@ static bool _infoByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
     switch ( current )
     {
         case TRACE_GET_INFO_PLCTL:
-            j->plctl = (uint8_t)j->value & 0x0f;
+            j->plctl = ( uint8_t )j->value & 0x0f;
             break;
 
         case TRACE_GET_INFO_INFO:
@@ -630,15 +704,15 @@ static bool _infoByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
             break;
 
         case TRACE_GET_INFO_KEY:
-            j->nextrhkey = (uint32_t)j->value;
+            j->nextrhkey = ( uint32_t )j->value;
             break;
 
         case TRACE_GET_INFO_SPEC:
-            j->spec = (uint32_t)j->value;
+            j->spec = ( uint32_t )j->value;
             break;
 
         case TRACE_GET_INFO_CYCT:
-            j->cyct = j->cc_enabled ? (uint32_t)j->value : 0;
+            j->cyct = j->cc_enabled ? ( uint32_t )j->value : 0;
             break;
 
         default:
@@ -650,15 +724,19 @@ static bool _infoByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
         case TRACE_GET_INFO_PLCTL:
             hasNext = j->plctl != 0;
             break;
+
         case TRACE_GET_INFO_INFO:
             hasNext = ( j->plctl & 0x0e ) != 0;
             break;
+
         case TRACE_GET_INFO_KEY:
             hasNext = ( j->plctl & 0x0c ) != 0;
             break;
+
         case TRACE_GET_INFO_SPEC:
             hasNext = ( j->plctl & 0x08 ) != 0;
             break;
+
         default:
             hasNext = false;
             break;
@@ -677,11 +755,13 @@ static bool _infoByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
     _stateChange( cpu, EV_CH_TRACEINFO );
     cpu->condCKey = j->condCKey;
     cpu->condRKey = j->condRKey;
+
     if ( j->waitInfo )
     {
         j->waitInfo = false;
         j->rxedISYNC = true;
     }
+
     j->p = TRACE_IDLE;
     return true;
 }
@@ -722,6 +802,7 @@ static bool _timestampByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu
         {
             _replaceField( &cpu->ts, 8, 56, c );
         }
+
         complete = true;
     }
     else
@@ -731,12 +812,14 @@ static bool _timestampByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu
     }
 
     j->idx++;
+
     if ( !complete )
     {
         return false;
     }
 
     _stateChange( cpu, EV_CH_TSTAMP );
+
     if ( j->cc_follows )
     {
         j->idx = 0;
@@ -762,8 +845,9 @@ static bool _timestampCountByte( struct ETM4DecodeState *j, struct TRACECPUState
         return false;
     }
 
-    j->value |= (uint64_t)data << ( j->idx * 7 );
+    j->value |= ( uint64_t )data << ( j->idx * 7 );
     j->idx++;
+
     if ( !last )
     {
         return false;
@@ -803,6 +887,7 @@ static void _setCycleCount( struct ETM4DecodeState *j, struct TRACECPUState *cpu
     {
         cpu->cycleCount += value;
     }
+
     _stateChange( cpu, EV_CH_CYCLECOUNT );
 }
 
@@ -813,7 +898,8 @@ static bool _variableByte( struct ETM4DecodeState *j, uint8_t c, unsigned maxByt
     {
         return false;
     }
-    j->value |= (uint64_t)( c & 0x7f ) << ( j->idx * 7 );
+
+    j->value |= ( uint64_t )( c & 0x7f ) << ( j->idx * 7 );
     j->idx++;
     *last = ( c & 0x80 ) == 0;
     return true;
@@ -831,6 +917,7 @@ static bool _finishQ( struct ETM4DecodeState *j, struct TRACECPUState *cpu )
             struct ETM4Address entry = j->q[match];
             _pushQ( j, entry.addr, entry.inst );
         }
+
         /* Q address elements have the same queue and synchronisation rules
          * as ordinary Address packets. */
         emit = _completeAddress( j, cpu ) || emit;
@@ -855,12 +942,15 @@ static bool _qByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu, uint8_
         j->p = TRACE_UNSYNCED;
         return false;
     }
-    j->value |= (uint64_t)data << ( j->idx * 7 );
+
+    j->value |= ( uint64_t )data << ( j->idx * 7 );
     j->idx++;
+
     if ( c & 0x80 )
     {
         return false;
     }
+
     if ( j->value == 0 )
     {
         DEBUG( "Q COUNT must be nonzero" EOL );
@@ -868,6 +958,7 @@ static bool _qByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu, uint8_
         j->p = TRACE_UNSYNCED;
         return false;
     }
+
     return _finishQ( j, cpu );
 }
 
@@ -878,6 +969,7 @@ static bool _finishContext( struct ETM4DecodeState *j, struct TRACECPUState *cpu
         j->p = _returnIdle( j );
         return _completeAddress( j, cpu );
     }
+
     j->p = _returnIdle( j );
     return true;
 }
@@ -898,6 +990,7 @@ static bool _contextInfo( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
     bool secureChanged = nonSecure != cpu->nonSecure;
     cpu->nonSecure = nonSecure;
     cpu->amSecure = !cpu->nonSecure;
+
     if ( j->contextEmit && secureChanged )
     {
         /* Context is repeated at every sync point; only report real changes.
@@ -914,6 +1007,7 @@ static bool _contextInfo( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
             j->p = TRACE_UNSYNCED;
             return false;
         }
+
         j->p = TRACE_GET_VCONTEXT;
     }
     else if ( j->contextHasID )
@@ -924,6 +1018,7 @@ static bool _contextInfo( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
     {
         return _finishContext( j, cpu );
     }
+
     return false;
 }
 
@@ -939,18 +1034,23 @@ static bool _contextByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
 
     if ( virtualContext )
     {
-        j->vcontext |= (uint32_t)c << ( j->idx * 8 );
+        j->vcontext |= ( uint32_t )c << ( j->idx * 8 );
         j->idx++;
+
         if ( j->idx < j->vmidBytes )
         {
             return false;
         }
+
         cpu->vmid = j->vcontext;
+
         if ( j->contextEmit )
         {
             _stateChange( cpu, EV_CH_VMID );
         }
+
         j->idx = 0;
+
         if ( j->contextHasID )
         {
             j->p = TRACE_GET_CONTEXT_ID;
@@ -960,13 +1060,16 @@ static bool _contextByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
     else
     {
         /* CIDSIZE has one supported nonzero value: four bytes. */
-        j->context |= (uint32_t)c << ( j->idx * 8 );
+        j->context |= ( uint32_t )c << ( j->idx * 8 );
         j->idx++;
+
         if ( j->idx < 4 )
         {
             return false;
         }
+
         cpu->contextID = j->context;
+
         if ( j->contextEmit )
         {
             _stateChange( cpu, EV_CH_CONTEXTID );
@@ -1005,6 +1108,7 @@ static bool _addressByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
                 j->p = TRACE_UNSYNCED;
                 return false;
             }
+
             break;
 
         case TRACE_GET_32BIT_ADDR:
@@ -1039,6 +1143,7 @@ static bool _addressByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
                 j->p = TRACE_UNSYNCED;
                 return false;
             }
+
             j->idx++;
             break;
 
@@ -1062,10 +1167,12 @@ static bool _addressByte( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
             {
                 _replaceField( &j->q[0].addr, 8, 16 + ( j->idx - 2 ) * 8, c );
             }
+
             if ( j->idx == 7 )
             {
                 complete = true;
             }
+
             j->idx++;
             break;
 
@@ -1102,6 +1209,7 @@ static bool _extensionPacket( struct ETM4DecodeState *j, struct TRACECPUState *c
                               uint8_t c )
 {
     bool emit = false;
+
     switch ( c )
     {
         case 0x03:                 /* Discard */
@@ -1132,6 +1240,7 @@ static bool _extensionPacket( struct ETM4DecodeState *j, struct TRACECPUState *c
             DEBUG( "Reserved extension packet 0x%02x" EOL, c );
             break;
     }
+
     j->p = _returnIdle( j );
     return emit;
 }
@@ -1139,16 +1248,20 @@ static bool _extensionPacket( struct ETM4DecodeState *j, struct TRACECPUState *c
 static bool _cancelAtoms( struct ETM4DecodeState *j, struct TRACECPUState *cpu,
                           uint8_t header )
 {
-    (void)j;
+    ( void )j;
     uint8_t a = header & 3;
+
     switch ( a )
     {
         case 1:
             return _emitAtoms( j, cpu, 1, 1, 1 );
+
         case 2:
             return _emitAtoms( j, cpu, 2, 2, 3 );
+
         case 3:
             return _emitAtoms( j, cpu, 1, 0, 0 );
+
         default:
             return false;
     }
@@ -1214,6 +1327,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
     {
         replay = false;
         emit = false;
+
         if ( j->p == TRACE_IDLE )
         {
             _beginPacket( cpu );
@@ -1224,7 +1338,10 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
             case TRACE_UNSYNCED:
                 if ( c == 0 )
                 {
-                    if ( j->asyncCount < 11 ) j->asyncCount++;
+                    if ( j->asyncCount < 11 )
+                    {
+                        j->asyncCount++;
+                    }
                 }
                 else if ( c == 0x80 && j->asyncCount == 11 )
                 {
@@ -1239,12 +1356,16 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 {
                     j->asyncCount = 0;
                 }
+
                 break;
 
             case TRACE_ASYNC:
                 if ( c == 0 )
                 {
-                    if ( j->asyncCount < 11 ) j->asyncCount++;
+                    if ( j->asyncCount < 11 )
+                    {
+                        j->asyncCount++;
+                    }
                 }
                 else if ( c == 0x80 && j->asyncCount == 11 )
                 {
@@ -1272,6 +1393,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     j->waitInfo = false;
                     j->p = TRACE_UNSYNCED;
                 }
+
                 break;
 
             case TRACE_WAIT_INFO:
@@ -1291,16 +1413,18 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     j->p = TRACE_IDLE;
                     replay = true;
                 }
+
                 break;
 
             case TRACE_IDLE:
                 if ( j->exceptionAddress )
                 {
                     bool addressHeader =
-                        c == 0x82 || c == 0x83 || c == 0x85 || c == 0x86 ||
-                        c == 0x90 || c == 0x91 || c == 0x92 ||
-                        c == 0x95 || c == 0x96 || c == 0x9a || c == 0x9b ||
-                        c == 0x9d || c == 0x9e;
+                                c == 0x82 || c == 0x83 || c == 0x85 || c == 0x86 ||
+                                c == 0x90 || c == 0x91 || c == 0x92 ||
+                                c == 0x95 || c == 0x96 || c == 0x9a || c == 0x9b ||
+                                c == 0x9d || c == 0x9e;
+
                     if ( !addressHeader )
                     {
                         DEBUG( "Exception ADDRESS is not an address packet" EOL );
@@ -1310,6 +1434,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
+
                     j->exceptionAddress = false;
                 }
 
@@ -1331,10 +1456,26 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 }
                 else if ( c >= 0x71 && c <= 0x7f )
                 {
-                    if ( c & 0x01 ) _stateChange( cpu, EV_CH_EVENT0 );
-                    if ( c & 0x02 ) _stateChange( cpu, EV_CH_EVENT1 );
-                    if ( c & 0x04 ) _stateChange( cpu, EV_CH_EVENT2 );
-                    if ( c & 0x08 ) _stateChange( cpu, EV_CH_EVENT3 );
+                    if ( c & 0x01 )
+                    {
+                        _stateChange( cpu, EV_CH_EVENT0 );
+                    }
+
+                    if ( c & 0x02 )
+                    {
+                        _stateChange( cpu, EV_CH_EVENT1 );
+                    }
+
+                    if ( c & 0x04 )
+                    {
+                        _stateChange( cpu, EV_CH_EVENT2 );
+                    }
+
+                    if ( c & 0x08 )
+                    {
+                        _stateChange( cpu, EV_CH_EVENT3 );
+                    }
+
                     emit = true;
                     j->p = _returnIdle( j );
                 }
@@ -1345,13 +1486,13 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 }
                 else if ( c >= 0xd8 && c <= 0xdb )
                 {
-                    emit = _emitAtoms( j, cpu, 2, (uint32_t)( ( c & 2 ) != 0 ) + (uint32_t)( ( c & 1 ) != 0 ), c & 3 );
+                    emit = _emitAtoms( j, cpu, 2, ( uint32_t )( ( c & 2 ) != 0 ) + ( uint32_t )( ( c & 1 ) != 0 ), c & 3 );
                     j->p = _returnIdle( j );
                 }
                 else if ( c >= 0xf8 )
                 {
-                    emit = _emitAtoms( j, cpu, 3, (uint32_t)( ( c & 1 ) != 0 ) + (uint32_t)( ( c & 2 ) != 0 ) +
-                                      (uint32_t)( ( c & 4 ) != 0 ), c & 7 );
+                    emit = _emitAtoms( j, cpu, 3, ( uint32_t )( ( c & 1 ) != 0 ) + ( uint32_t )( ( c & 2 ) != 0 ) +
+                                       ( uint32_t )( ( c & 4 ) != 0 ), c & 7 );
                     j->p = _returnIdle( j );
                 }
                 else if ( c >= 0xdc && c <= 0xdf )
@@ -1366,8 +1507,9 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 {
                     uint8_t abc = ( ( c & 0x20 ) ? 4 : 0 ) | ( ( c & 2 ) ? 2 : 0 ) | ( c & 1 );
                     static const uint64_t disposition[8] =
-                        { 0, 0, 0x0a, 0x15, 0, 0x1e, 0, 0 };
+                    { 0, 0, 0x0a, 0x15, 0, 0x1e, 0, 0 };
                     static const uint8_t notTaken[8] = { 5, 5, 3, 2, 0, 1, 0, 0 };
+
                     if ( abc == 1 || abc == 2 || abc == 3 || abc == 5 )
                     {
                         emit = _emitAtoms( j, cpu, 5, 5 - notTaken[abc], disposition[abc] );
@@ -1376,6 +1518,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     {
                         DEBUG( "Illegal Atom Format 5 header 0x%02x" EOL, c );
                     }
+
                     j->p = _returnIdle( j );
                 }
                 else if ( ( c >= 0xc0 && c <= 0xd4 ) || ( c >= 0xe0 && c <= 0xf4 ) )
@@ -1383,7 +1526,12 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     uint32_t total = ( c & 0x1f ) + 4;
                     bool finalN = ( c & 0x20 ) != 0;
                     uint64_t disposition = ( UINT64_C( 1 ) << total ) - 1;
-                    if ( finalN ) disposition &= ~( UINT64_C( 1 ) << ( total - 1 ) );
+
+                    if ( finalN )
+                    {
+                        disposition &= ~( UINT64_C( 1 ) << ( total - 1 ) );
+                    }
+
                     emit = _emitAtoms( j, cpu, total, total - ( finalN ? 1 : 0 ), disposition );
                     j->p = _returnIdle( j );
                 }
@@ -1393,8 +1541,15 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 }
                 else if ( c >= 0x90 && c <= 0x93 )
                 {
-                    if ( c != 0x93 ) emit = _exactMatch( j, cpu, c & 3 );
-                    else DEBUG( "Reserved Exact Match header 0x93" EOL );
+                    if ( c != 0x93 )
+                    {
+                        emit = _exactMatch( j, cpu, c & 3 );
+                    }
+                    else
+                    {
+                        DEBUG( "Reserved Exact Match header 0x93" EOL );
+                    }
+
                     j->p = _returnIdle( j );
                 }
                 else if ( c == 0x95 || c == 0x96 )
@@ -1489,12 +1644,14 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     uint8_t atoms = c & 7;
                     cpu->udsync_mark = atoms;
                     _stateChange( cpu, EV_CH_UDATASYNC );
+
                     if ( atoms )
                     {
                         /* Unnumbered Data Sync Mark implies A E Atoms. */
                         emit = _emitAtoms( j, cpu, atoms, atoms,
                                            ( UINT64_C( 1 ) << atoms ) - 1 );
                     }
+
                     /* The sync marker is reportable even when A is zero. */
                     emit = true;
                     j->p = _returnIdle( j );
@@ -1529,7 +1686,12 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 else if ( c >= 0x38 && c <= 0x3f )
                 {
                     uint32_t cancels = 2 + ( ( c >> 1 ) & 3 );
-                    if ( c & 1 ) emit = _emitAtoms( j, cpu, 1, 1, 1 );
+
+                    if ( c & 1 )
+                    {
+                        emit = _emitAtoms( j, cpu, 1, 1, 1 );
+                    }
+
                     _cancelElements( j, cpu, cancels, true );
                     emit = true;
                     j->p = _returnIdle( j );
@@ -1548,6 +1710,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     j->ccCommitPresent = !j->commitOption;
                     j->value = 0;
                     j->idx = 0;
+
                     if ( j->ccCommitPresent )
                     {
                         j->p = TRACE_GET_CC_COMMIT;
@@ -1571,6 +1734,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                         _commitElement( cpu, commits );
                         j->spec = commits > j->spec ? 0 : j->spec - commits;
                     }
+
                     _syncP0State( j, cpu );
                     _setCycleCount( j, cpu, j->cyct + ( c & 3 ), true );
                     j->p = _returnIdle( j );
@@ -1581,6 +1745,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     /* Conditional Instruction Format 2. */
                     uint8_t ci = c & 3;
                     _beginConditional( j, cpu );
+
                     if ( ci == 0 )
                     {
                         _conditionalC( j, cpu );
@@ -1594,6 +1759,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                         _conditionalC( j, cpu );
                         cpu->condCCount++;       /* Same key as the first C. */
                     }
+
                     emit = _conditionalEvent( j, cpu );
                 }
                 else if ( c == 0x43 )
@@ -1606,6 +1772,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 {
                     /* Conditional Result Format 4: one R, key decremented. */
                     uint8_t token = c & 3;
+
                     if ( token == 3 )
                     {
                         j->rxedISYNC = false;
@@ -1615,6 +1782,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     {
                         uint32_t result;
                         _beginConditional( j, cpu );
+
                         if ( !_conditionalTokenResult( j, token, 2, &result ) )
                         {
                             j->rxedISYNC = false;
@@ -1638,6 +1806,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 {
                     /* Conditional Result Format 2. */
                     uint8_t token = c & 3;
+
                     if ( token == 3 )
                     {
                         j->rxedISYNC = false;
@@ -1647,6 +1816,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     {
                         uint32_t result;
                         _beginConditional( j, cpu );
+
                         if ( !_conditionalTokenResult( j, token, 2, &result ) )
                         {
                             j->rxedISYNC = false;
@@ -1664,7 +1834,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 else if ( c >= 0x50 && c <= 0x5f )
                 {
                     _beginConditional( j, cpu );
-                    j->value = (uint64_t)( c & 0x0f ) << 8;
+                    j->value = ( uint64_t )( c & 0x0f ) << 8;
                     j->p = TRACE_GET_COND_RESULT3;
                 }
                 else if ( c >= 0x68 && c <= 0x6b )
@@ -1707,6 +1877,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     DEBUG( "Unknown or reserved element 0x%02x in TRACE_IDLE" EOL, c );
                     j->p = _returnIdle( j );
                 }
+
                 break;
 
             case TRACE_GET_INFO_PLCTL:
@@ -1726,150 +1897,171 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 break;
 
             case TRACE_COMMIT:
-            {
-                bool last;
-                if ( !_variableByte( j, c, 9, &last ) )
                 {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                    break;
-                }
-                if ( last )
-                {
-                    if ( j->value == 0 || j->value > UINT32_MAX )
+                    bool last;
+
+                    if ( !_variableByte( j, c, 9, &last ) )
                     {
-                        DEBUG( "Commit count must be nonzero and representable" EOL );
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
-                    _commitElement( cpu, (uint32_t)j->value );
-                    j->spec = j->value > j->spec ? 0 : j->spec - (uint32_t)j->value;
-                    _syncP0State( j, cpu );
-                    j->p = _returnIdle( j );
-                    emit = true;
+
+                    if ( last )
+                    {
+                        if ( j->value == 0 || j->value > UINT32_MAX )
+                        {
+                            DEBUG( "Commit count must be nonzero and representable" EOL );
+                            j->rxedISYNC = false;
+                            j->p = TRACE_UNSYNCED;
+                            break;
+                        }
+
+                        _commitElement( cpu, ( uint32_t )j->value );
+                        j->spec = j->value > j->spec ? 0 : j->spec - ( uint32_t )j->value;
+                        _syncP0State( j, cpu );
+                        j->p = _returnIdle( j );
+                        emit = true;
+                    }
+
+                    break;
                 }
-                break;
-            }
 
             case TRACE_CANCEL:
-            {
-                bool last;
-                if ( !_variableByte( j, c, 9, &last ) )
                 {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                    break;
-                }
-                if ( last )
-                {
-                    if ( j->value == 0 || j->value > UINT32_MAX )
+                    bool last;
+
+                    if ( !_variableByte( j, c, 9, &last ) )
                     {
-                        DEBUG( "Cancel count must be nonzero and representable" EOL );
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
-                    _cancelElements( j, cpu, (uint32_t)j->value, j->ex0 != 0 );
-                    j->resync = false;
-                    j->resyncAtomSeen = false;
-                    emit = true;
-                    j->p = _returnIdle( j );
+
+                    if ( last )
+                    {
+                        if ( j->value == 0 || j->value > UINT32_MAX )
+                        {
+                            DEBUG( "Cancel count must be nonzero and representable" EOL );
+                            j->rxedISYNC = false;
+                            j->p = TRACE_UNSYNCED;
+                            break;
+                        }
+
+                        _cancelElements( j, cpu, ( uint32_t )j->value, j->ex0 != 0 );
+                        j->resync = false;
+                        j->resyncAtomSeen = false;
+                        emit = true;
+                        j->p = _returnIdle( j );
+                    }
+
+                    break;
                 }
-                break;
-            }
 
             case TRACE_GET_CYCLECOUNT: /* Format 2: exactly one payload byte. */
                 if ( j->ccFormat == 2 )
                 {
                     uint8_t aaaa = c >> 4;
                     int commits;
+
                     /* The header F bit is stored in ccCommitPresent. */
                     if ( j->ccCommitPresent )
                     {
-                        commits = (int)j->maxSpecDepth + aaaa - 15;
+                        commits = ( int )j->maxSpecDepth + aaaa - 15;
                     }
                     else
                     {
                         commits = aaaa + 1;
                     }
+
                     if ( commits < 0 )
                     {
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
+
                     if ( commits > 0 )
                     {
-                        _commitElement( cpu, (uint32_t)commits );
-                        j->spec = (uint32_t)commits > j->spec ? 0 : j->spec - (uint32_t)commits;
+                        _commitElement( cpu, ( uint32_t )commits );
+                        j->spec = ( uint32_t )commits > j->spec ? 0 : j->spec - ( uint32_t )commits;
                     }
+
                     _syncP0State( j, cpu );
                     _setCycleCount( j, cpu, j->cyct + ( c & 0x0f ), true );
                     j->p = _returnIdle( j );
                     emit = true;
                 }
+
                 break;
 
             case TRACE_GET_CC_COMMIT:
-            {
-                bool last;
-                if ( !_variableByte( j, c, 9, &last ) )
                 {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                    break;
-                }
-                if ( last )
-                {
-                    if ( j->value > UINT32_MAX )
+                    bool last;
+
+                    if ( !_variableByte( j, c, 9, &last ) )
                     {
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
-                    _commitElement( cpu, (uint32_t)j->value );
-                    j->spec = j->value > j->spec ? 0 : j->spec - (uint32_t)j->value;
-                    _syncP0State( j, cpu );
-                    if ( j->ccUnknown )
+
+                    if ( last )
                     {
-                        _setCycleCount( j, cpu, 0, false );
+                        if ( j->value > UINT32_MAX )
+                        {
+                            j->rxedISYNC = false;
+                            j->p = TRACE_UNSYNCED;
+                            break;
+                        }
+
+                        _commitElement( cpu, ( uint32_t )j->value );
+                        j->spec = j->value > j->spec ? 0 : j->spec - ( uint32_t )j->value;
+                        _syncP0State( j, cpu );
+
+                        if ( j->ccUnknown )
+                        {
+                            _setCycleCount( j, cpu, 0, false );
+                            j->p = _returnIdle( j );
+                            emit = true;
+                        }
+                        else
+                        {
+                            j->value = 0;
+                            j->idx = 0;
+                            j->p = TRACE_GET_CC_COUNT;
+                        }
+                    }
+
+                    break;
+                }
+
+            case TRACE_GET_CC_COUNT:
+                {
+                    bool last;
+
+                    if ( j->idx == 2 )
+                    {
+                        j->value |= ( uint64_t )( c & 0x3f ) << 14;
+                        j->idx = 3;
+                        last = true;
+                    }
+                    else if ( !_variableByte( j, c, 3, &last ) )
+                    {
+                        j->rxedISYNC = false;
+                        j->p = TRACE_UNSYNCED;
+                        break;
+                    }
+
+                    if ( last )
+                    {
+                        _setCycleCount( j, cpu, j->cyct + j->value, true );
                         j->p = _returnIdle( j );
                         emit = true;
                     }
-                    else
-                    {
-                        j->value = 0;
-                        j->idx = 0;
-                        j->p = TRACE_GET_CC_COUNT;
-                    }
-                }
-                break;
-            }
 
-            case TRACE_GET_CC_COUNT:
-            {
-                bool last;
-                if ( j->idx == 2 )
-                {
-                    j->value |= (uint64_t)( c & 0x3f ) << 14;
-                    j->idx = 3;
-                    last = true;
-                }
-                else if ( !_variableByte( j, c, 3, &last ) )
-                {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
                     break;
                 }
-                if ( last )
-                {
-                    _setCycleCount( j, cpu, j->cyct + j->value, true );
-                    j->p = _returnIdle( j );
-                    emit = true;
-                }
-                break;
-            }
 
             case TRACE_GET_SHORT_ADDR:
             case TRACE_GET_32BIT_ADDR:
@@ -1900,6 +2092,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 j->exceptionEE = ( ( c & 0x40 ) >> 5 ) | ( c & 1 );
                 j->exceptionType = ( c >> 1 ) & 0x1f;
                 j->exceptionSerious = false;
+
                 if ( c & 0x80 )
                 {
                     j->p = TRACE_GET_EXCEPTIONINFO2;
@@ -1920,11 +2113,13 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                         j->p = TRACE_IDLE;
                     }
                 }
+
                 break;
 
             case TRACE_GET_EXCEPTIONINFO2:
-                j->exceptionType |= (uint16_t)( c & 0x1f ) << 5;
+                j->exceptionType |= ( uint16_t )( c & 0x1f ) << 5;
                 j->exceptionSerious = ( c & 0x20 ) != 0;
+
                 if ( j->exceptionEE != 1 && j->exceptionEE != 2 )
                 {
                     DEBUG( "Reserved Exception E1:E0 encoding" EOL );
@@ -1938,6 +2133,7 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                     j->addressEmit = j->exceptionEE == 2;
                     j->p = TRACE_IDLE;
                 }
+
                 break;
 
             case TRACE_GET_EXCEPTION_ADDR:
@@ -1948,181 +2144,204 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
                 break;
 
             case TRACE_GET_COND_KEY:
-            {
-                bool last;
-                if ( !_variableByte( j, c, 9, &last ) )
                 {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                    break;
-                }
-                if ( last )
-                {
-                    uint32_t key;
-                    if ( ! _condKeyValid( j, j->value ) )
+                    bool last;
+
+                    if ( !_variableByte( j, c, 9, &last ) )
                     {
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
-                    key = (uint32_t)j->value;
-                    if ( key >= j->condKeyMax )
+
+                    if ( last )
                     {
-                        j->condCKey = _condNextKey( j, j->condCKey );
+                        uint32_t key;
+
+                        if ( ! _condKeyValid( j, j->value ) )
+                        {
+                            j->rxedISYNC = false;
+                            j->p = TRACE_UNSYNCED;
+                            break;
+                        }
+
+                        key = ( uint32_t )j->value;
+
+                        if ( key >= j->condKeyMax )
+                        {
+                            j->condCKey = _condNextKey( j, j->condCKey );
+                        }
+                        else
+                        {
+                            j->condCKey = key;
+                        }
+
+                        cpu->condCCount = 1;
+                        cpu->condCKey = j->condCKey;
+                        emit = _conditionalEvent( j, cpu );
+                        /* The emitted C element carries the explicit key, even
+                         * when a special key only advances the normal key state. */
+                        cpu->condCKey = key;
+                    }
+
+                    break;
+                }
+
+            case TRACE_GET_COND_RESULT1:
+                {
+                    if ( j->idx >= 9 )
+                    {
+                        j->rxedISYNC = false;
+                        j->p = TRACE_UNSYNCED;
+                        break;
+                    }
+
+                    if ( j->idx == 0 )
+                    {
+                        /* The first byte contains RESULT and KEY[2:0]. */
+                        j->value = ( c >> 4 ) & 7;
+                        j->condResult = c & 0x0f;
                     }
                     else
                     {
-                        j->condCKey = key;
+                        /* Following bytes contain successive KEY[9:3] groups. */
+                        j->value |= ( uint64_t )( c & 0x7f ) << ( 3 + ( j->idx - 1 ) * 7 );
                     }
-                    cpu->condCCount = 1;
-                    cpu->condCKey = j->condCKey;
-                    emit = _conditionalEvent( j, cpu );
-                    /* The emitted C element carries the explicit key, even
-                     * when a special key only advances the normal key state. */
-                    cpu->condCKey = key;
-                }
-                break;
-            }
 
-            case TRACE_GET_COND_RESULT1:
-            {
-                if ( j->idx >= 9 )
-                {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                    break;
-                }
-                if ( j->idx == 0 )
-                {
-                    /* The first byte contains RESULT and KEY[2:0]. */
-                    j->value = ( c >> 4 ) & 7;
-                    j->condResult = c & 0x0f;
-                }
-                else
-                {
-                    /* Following bytes contain successive KEY[9:3] groups. */
-                    j->value |= (uint64_t)( c & 0x7f ) << ( 3 + ( j->idx - 1 ) * 7 );
-                }
-
-                if ( c & 0x80 )
-                {
-                    j->idx++;
-                    break;
-                }
-
-                {
-                    uint64_t key = j->value;
-                    uint32_t result = j->condResult;
-                    if ( ! _condKeyValid( j, key ) ||
-                         ( j->condCI && key >= j->condKeyMax ) ||
-                         ( j->condPassFail && ( result & 0x0e ) != 0 ) )
+                    if ( c & 0x80 )
                     {
+                        j->idx++;
+                        break;
+                    }
+
+                    {
+                        uint64_t key = j->value;
+                        uint32_t result = j->condResult;
+
+                        if ( ! _condKeyValid( j, key ) ||
+                                ( j->condCI && key >= j->condKeyMax ) ||
+                                ( j->condPassFail && ( result & 0x0e ) != 0 ) )
+                        {
+                            j->rxedISYNC = false;
+                            j->p = TRACE_UNSYNCED;
+                            break;
+                        }
+
+                        if ( j->condPassFail )
+                        {
+                            result &= 1;
+                        }
+
+                        _conditionalResult( j, cpu, ( uint32_t )key, result );
+
+                        if ( j->condCI )
+                        {
+                            _resolveConditional( j, cpu );
+                        }
+                    }
+
+                    if ( j->condSets > 1 )
+                    {
+                        j->condSets--;
+                        j->condCI = j->condNextCI;
+                        j->idx = 0;
+                        j->value = 0;
+                    }
+                    else
+                    {
+                        emit = _conditionalEvent( j, cpu );
+                    }
+
+                    break;
+                }
+
+            case TRACE_GET_COND_RESULT3:
+                {
+                    /* The header supplied TOKEN[11:8], the payload TOKEN[7:0]. */
+                    uint16_t tokens = ( uint16_t )( j->value | c );
+                    unsigned bit = 0;
+                    bool valid = true;
+
+                    while ( bit < 12 )
+                    {
+                        uint8_t token2 = ( tokens >> bit ) & 3;
+                        uint32_t token = token2;
+                        uint32_t result;
+                        unsigned width = 2;
+
+                        if ( !j->condPassFail && token2 == 3 && bit + 4 <= 12 )
+                        {
+                            token = ( tokens >> bit ) & 0x0f;
+                            width = 4;
+
+                            /* In APSR mode, a 4-bit token whose upper two bits
+                             * are 11 is null padding, not another flag value. */
+                            if ( token == 0x0f )
+                            {
+                                bit += width;
+                                continue;
+                            }
+                        }
+                        else if ( token2 == 3 )
+                        {
+                            /* Null token or padding.  Pass/fail tokens are always
+                             * two bits wide and never use four-bit extension. */
+                            bit += width;
+                            continue;
+                        }
+
+                        bit += width;
+
+                        if ( !_conditionalTokenResult( j, token, width, &result ) )
+                        {
+                            valid = false;
+                            break;
+                        }
+
+                        j->condRKey = _condNextKey( j, j->condRKey );
+                        _resolveConditional( j, cpu );
+                        _conditionalResult( j, cpu, j->condRKey, result );
+                    }
+
+                    if ( valid )
+                    {
+                        emit = _conditionalEvent( j, cpu );
+                    }
+                    else
+                    {
+                        j->rxedISYNC = false;
+                        j->p = TRACE_UNSYNCED;
+                    }
+
+                    break;
+                }
+
+            case TRACE_GET_COND_SINGLE:
+                {
+                    uint8_t num = c & 0x3f;
+                    bool finalC = ( c & 0x40 ) != 0;
+
+                    if ( num == 0 && !finalC )
+                    {
+                        DEBUG( "Reserved Conditional Instruction Format 3 payload" EOL );
                         j->rxedISYNC = false;
                         j->p = TRACE_UNSYNCED;
                         break;
                     }
-                    if ( j->condPassFail )
-                    {
-                        result &= 1;
-                    }
-                    _conditionalResult( j, cpu, (uint32_t)key, result );
-                    if ( j->condCI )
-                    {
-                        _resolveConditional( j, cpu );
-                    }
-                }
 
-                if ( j->condSets > 1 )
-                {
-                    j->condSets--;
-                    j->condCI = j->condNextCI;
-                    j->idx = 0;
-                    j->value = 0;
-                }
-                else
-                {
+                    for ( unsigned n = 0; n < num; n++ )
+                    {
+                        _conditionalC( j, cpu );
+                    }
+
+                    if ( finalC )
+                    {
+                        cpu->condCCount++;   /* Same key as the preceding C. */
+                    }
+
                     emit = _conditionalEvent( j, cpu );
-                }
-                break;
-            }
-
-            case TRACE_GET_COND_RESULT3:
-            {
-                /* The header supplied TOKEN[11:8], the payload TOKEN[7:0]. */
-                uint16_t tokens = (uint16_t)( j->value | c );
-                unsigned bit = 0;
-                bool valid = true;
-                while ( bit < 12 )
-                {
-                    uint8_t token2 = ( tokens >> bit ) & 3;
-                    uint32_t token = token2;
-                    uint32_t result;
-                    unsigned width = 2;
-
-                    if ( !j->condPassFail && token2 == 3 && bit + 4 <= 12 )
-                    {
-                        token = ( tokens >> bit ) & 0x0f;
-                        width = 4;
-                        /* In APSR mode, a 4-bit token whose upper two bits
-                         * are 11 is null padding, not another flag value. */
-                        if ( token == 0x0f )
-                        {
-                            bit += width;
-                            continue;
-                        }
-                    }
-                    else if ( token2 == 3 )
-                    {
-                        /* Null token or padding.  Pass/fail tokens are always
-                         * two bits wide and never use four-bit extension. */
-                        bit += width;
-                        continue;
-                    }
-
-                    bit += width;
-                    if ( !_conditionalTokenResult( j, token, width, &result ) )
-                    {
-                        valid = false;
-                        break;
-                    }
-                    j->condRKey = _condNextKey( j, j->condRKey );
-                    _resolveConditional( j, cpu );
-                    _conditionalResult( j, cpu, j->condRKey, result );
-                }
-                if ( valid )
-                {
-                    emit = _conditionalEvent( j, cpu );
-                }
-                else
-                {
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
-                }
-                break;
-            }
-
-            case TRACE_GET_COND_SINGLE:
-            {
-                uint8_t num = c & 0x3f;
-                bool finalC = ( c & 0x40 ) != 0;
-                if ( num == 0 && !finalC )
-                {
-                    DEBUG( "Reserved Conditional Instruction Format 3 payload" EOL );
-                    j->rxedISYNC = false;
-                    j->p = TRACE_UNSYNCED;
                     break;
                 }
-                for ( unsigned n = 0; n < num; n++ )
-                {
-                    _conditionalC( j, cpu );
-                }
-                if ( finalC )
-                {
-                    cpu->condCCount++;   /* Same key as the preceding C. */
-                }
-                emit = _conditionalEvent( j, cpu );
-                break;
-            }
 
             case TRACE_EXTENSION:
                 emit = _extensionPacket( j, cpu, c );
@@ -2209,7 +2428,7 @@ void ETM4DecoderConfigure( struct TRACEDecoderEngine *e, uint8_t vmidBytes,
     assert( maxSpecDepth != 0 );
     assert( p0KeyMax != 0 );
     assert( condKeyMax != 0 );
-    assert( (uint64_t)condKeyMax + condSpecialKeys <= UINT32_MAX );
+    assert( ( uint64_t )condKeyMax + condSpecialKeys <= UINT32_MAX );
     j->vmidBytes = vmidBytes;
     j->timestampBits = timestampBits;
     j->commitOption = commitOption;

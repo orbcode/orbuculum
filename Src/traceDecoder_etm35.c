@@ -686,129 +686,129 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
 
             case TRACE_GET_LSIP_ADDRESS: /* Address of the instruction now executing, after an LSiP I-sync. In branch packet format. */
             case TRACE_COLLECT_BA:       /* Collecting a branch address */
-            {
-                bool last;
-                bool X = false;          /* Is there exception information following address */
-
-                if ( ( j->p == TRACE_GET_LSIP_ADDRESS ) && ( !j->byteCount ) )
                 {
-                    /* The first byte, which for a branch packet is dealt with as a header */
-                    j->raw[0] = c;
-                    j->byteCount = 1;
-                    last = !( c & 0x80 );
-                }
-                else
-                {
-                    j->raw[j->byteCount++] = c;
+                    bool last;
+                    bool X = false;          /* Is there exception information following address */
 
-                    if ( j->byteCount == MAX_ADDRESS_BYTES )
+                    if ( ( j->p == TRACE_GET_LSIP_ADDRESS ) && ( !j->byteCount ) )
                     {
-                        /* Bit 7 set in the fifth byte is the deprecated form with the exception in this byte, which ends here. */
-                        /* Otherwise bit 6 says if Exception Information Bytes follow, in either encoding (Table 7-6).          */
-                        last = true;
-                        X = ( !( c & 0x80 ) ) && ( c & 0x40 );
+                        /* The first byte, which for a branch packet is dealt with as a header */
+                        j->raw[0] = c;
+                        j->byteCount = 1;
+                        last = !( c & 0x80 );
                     }
                     else
                     {
-                        last = !( c & 0x80 );
+                        j->raw[j->byteCount++] = c;
 
-                        /* In the alternative encoding bit 6 of the last byte says if Exception Information Bytes follow. */
-                        /* In the original one they can only follow a fifth byte, and bit 6 here is part of the address.  */
-                        X = last && ( j->usingAltAddrEncode ) && ( c & 0x40 );
+                        if ( j->byteCount == MAX_ADDRESS_BYTES )
+                        {
+                            /* Bit 7 set in the fifth byte is the deprecated form with the exception in this byte, which ends here. */
+                            /* Otherwise bit 6 says if Exception Information Bytes follow, in either encoding (Table 7-6).          */
+                            last = true;
+                            X = ( !( c & 0x80 ) ) && ( c & 0x40 );
+                        }
+                        else
+                        {
+                            last = !( c & 0x80 );
+
+                            /* In the alternative encoding bit 6 of the last byte says if Exception Information Bytes follow. */
+                            /* In the original one they can only follow a fifth byte, and bit 6 here is part of the address.  */
+                            X = last && ( j->usingAltAddrEncode ) && ( c & 0x40 );
+                        }
                     }
-                }
 
-                if ( !last )
-                {
-                    newState = ( j->p == TRACE_GET_LSIP_ADDRESS ) ? TRACE_GET_LSIP_ADDRESS : TRACE_COLLECT_BA;
+                    if ( !last )
+                    {
+                        newState = ( j->p == TRACE_GET_LSIP_ADDRESS ) ? TRACE_GET_LSIP_ADDRESS : TRACE_COLLECT_BA;
+                        break;
+                    }
+
+                    if ( _branchAddress( j, cpu ) )
+                    {
+                        /* Exception in ARM state, the deprecated way; b1 Can EEE Address[31:29] */
+                        j->exceptionCode = _legacyException[( c >> 3 ) & 0x07];
+                        cpu->resume = 0;
+                        _exception( j, cpu, ( c & 0x40 ) != 0 );
+                        newState = TRACE_IDLE;
+                        retVal = TRACE_EV_MSG_RXED;
+                    }
+                    else if ( X )
+                    {
+                        /* This packet also contains exception information, so collect it */
+                        j->byteCount = 0; /* Used as a flag of which byte of exception we are collecting */
+                        j->exceptionCode = 0;
+                        cpu->resume = 0;
+                        newState = TRACE_COLLECT_EXCEPTION;
+                    }
+                    else
+                    {
+                        /* This packet is complete, so can return it */
+                        newState = TRACE_IDLE;
+                        retVal = TRACE_EV_MSG_RXED;
+                        DEBUG( "Branch to %08" PRIx64 EOL, cpu->addr );
+                    }
+
                     break;
                 }
-
-                if ( _branchAddress( j, cpu ) )
-                {
-                    /* Exception in ARM state, the deprecated way; b1 Can EEE Address[31:29] */
-                    j->exceptionCode = _legacyException[( c >> 3 ) & 0x07];
-                    cpu->resume = 0;
-                    _exception( j, cpu, ( c & 0x40 ) != 0 );
-                    newState = TRACE_IDLE;
-                    retVal = TRACE_EV_MSG_RXED;
-                }
-                else if ( X )
-                {
-                    /* This packet also contains exception information, so collect it */
-                    j->byteCount = 0; /* Used as a flag of which byte of exception we are collecting */
-                    j->exceptionCode = 0;
-                    cpu->resume = 0;
-                    newState = TRACE_COLLECT_EXCEPTION;
-                }
-                else
-                {
-                    /* This packet is complete, so can return it */
-                    newState = TRACE_IDLE;
-                    retVal = TRACE_EV_MSG_RXED;
-                    DEBUG( "Branch to %08" PRIx64 EOL, cpu->addr );
-                }
-
-                break;
-            }
 
             // -----------------------------------------------------
 
             case TRACE_COLLECT_EXCEPTION: /* Collecting exception information (Figure 7-25) */
-            {
-                bool more;
-
-                if ( j->byteCount == 0 )
                 {
-                    /* Exception information byte 0; C Alt Can Exception[3:0] NS */
-                    j->exceptionByte0 = c;
-                    j->exceptionCode = ( c >> 1 ) & 0x0f;
+                    bool more;
 
-                    if ( ( ( c & ( 1 << 0 ) ) != 0 ) != cpu->nonSecure )
+                    if ( j->byteCount == 0 )
                     {
-                        cpu->nonSecure = ( ( c & ( 1 << 0 ) ) != 0 );
-                        _stateChange( cpu, EV_CH_SECURE );
+                        /* Exception information byte 0; C Alt Can Exception[3:0] NS */
+                        j->exceptionByte0 = c;
+                        j->exceptionCode = ( c >> 1 ) & 0x0f;
+
+                        if ( ( ( c & ( 1 << 0 ) ) != 0 ) != cpu->nonSecure )
+                        {
+                            cpu->nonSecure = ( ( c & ( 1 << 0 ) ) != 0 );
+                            _stateChange( cpu, EV_CH_SECURE );
+                        }
+
+                        if ( cpu->altISA != ( ( c & ( 1 << 6 ) ) != 0 ) )
+                        {
+                            cpu->altISA = ( ( c & ( 1 << 6 ) ) != 0 );
+                            _stateChange( cpu, EV_CH_ALTISA );
+                        }
+
+                        more = ( c & 0x80 ) != 0;
+                    }
+                    else if ( !( c & 0x40 ) )
+                    {
+                        /* Exception information byte 1, which is the one with bit 6 clear; C 0 Hyp Exception[8:4] */
+                        j->exceptionCode |= ( c & 0x1f ) << 4;
+
+                        if ( cpu->hyp != ( ( c & ( 1 << 5 ) ) != 0 ) )
+                        {
+                            cpu->hyp = ( ( c & ( 1 << 5 ) ) != 0 );
+                            _stateChange( cpu, EV_CH_HYP );
+                        }
+
+                        more = ( c & 0x80 ) != 0;
+                    }
+                    else
+                    {
+                        /* Exception information byte 2, always the last; 0 1 SBZ SBZ Resume[3:0] */
+                        cpu->resume = ( c & 0xf );
+                        more = false;
                     }
 
-                    if ( cpu->altISA != ( ( c & ( 1 << 6 ) ) != 0 ) )
+                    j->byteCount++;
+
+                    if ( !more )
                     {
-                        cpu->altISA = ( ( c & ( 1 << 6 ) ) != 0 );
-                        _stateChange( cpu, EV_CH_ALTISA );
+                        _exception( j, cpu, ( j->exceptionByte0 & ( 1 << 5 ) ) != 0 );
+                        newState = TRACE_IDLE;
+                        retVal = TRACE_EV_MSG_RXED;
                     }
 
-                    more = ( c & 0x80 ) != 0;
+                    break;
                 }
-                else if ( !( c & 0x40 ) )
-                {
-                    /* Exception information byte 1, which is the one with bit 6 clear; C 0 Hyp Exception[8:4] */
-                    j->exceptionCode |= ( c & 0x1f ) << 4;
-
-                    if ( cpu->hyp != ( ( c & ( 1 << 5 ) ) != 0 ) )
-                    {
-                        cpu->hyp = ( ( c & ( 1 << 5 ) ) != 0 );
-                        _stateChange( cpu, EV_CH_HYP );
-                    }
-
-                    more = ( c & 0x80 ) != 0;
-                }
-                else
-                {
-                    /* Exception information byte 2, always the last; 0 1 SBZ SBZ Resume[3:0] */
-                    cpu->resume = ( c & 0xf );
-                    more = false;
-                }
-
-                j->byteCount++;
-
-                if ( !more )
-                {
-                    _exception( j, cpu, ( j->exceptionByte0 & ( 1 << 5 ) ) != 0 );
-                    newState = TRACE_IDLE;
-                    retVal = TRACE_EV_MSG_RXED;
-                }
-
-                break;
-            }
 
 
             // -----------------------------------------------------
@@ -831,31 +831,31 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
             // -----------------------------------------------------
 
             case TRACE_GET_TSTAMP: /* Collecting current timestamp (Figures 7-40 and 7-41) */
-            {
-                /* Seven bits a byte, except that the ninth byte of a 64 bit timestamp has the last eight */
-                uint32_t width = ( j->byteCount < 8 ) ? 7 : 8;
-                uint32_t at = 7 * j->byteCount;
-
-                j->tsValue |= ( ( uint64_t )( c & ( ( 1 << width ) - 1 ) ) ) << at;
-                j->byteCount++;
-
-                if ( ( j->byteCount == 9 ) || ( !( c & 0x80 ) ) )
                 {
-                    /* Bits that were not sent are as they were the last time that they were */
-                    uint32_t bits = at + width;
-                    uint64_t mask = ( bits >= 64 ) ? UINT64_MAX : ( ( UINT64_C( 1 ) << bits ) - 1 );
+                    /* Seven bits a byte, except that the ninth byte of a 64 bit timestamp has the last eight */
+                    uint32_t width = ( j->byteCount < 8 ) ? 7 : 8;
+                    uint32_t at = 7 * j->byteCount;
 
-                    j->tsConstruct = ( j->tsConstruct & ~mask ) | ( j->tsValue & mask );
-                    newState = TRACE_IDLE;
-                    cpu->ts = j->tsGray ? _fromGray( j->tsConstruct ) : j->tsConstruct;
-                    _stateChange( cpu, EV_CH_TSTAMP );
+                    j->tsValue |= ( ( uint64_t )( c & ( ( 1 << width ) - 1 ) ) ) << at;
+                    j->byteCount++;
 
-                    DEBUG( "CPU Timestamp %" PRIu64 EOL, cpu->ts );
-                    retVal = TRACE_EV_MSG_RXED;
+                    if ( ( j->byteCount == 9 ) || ( !( c & 0x80 ) ) )
+                    {
+                        /* Bits that were not sent are as they were the last time that they were */
+                        uint32_t bits = at + width;
+                        uint64_t mask = ( bits >= 64 ) ? UINT64_MAX : ( ( UINT64_C( 1 ) << bits ) - 1 );
+
+                        j->tsConstruct = ( j->tsConstruct & ~mask ) | ( j->tsValue & mask );
+                        newState = TRACE_IDLE;
+                        cpu->ts = j->tsGray ? _fromGray( j->tsConstruct ) : j->tsConstruct;
+                        _stateChange( cpu, EV_CH_TSTAMP );
+
+                        DEBUG( "CPU Timestamp %" PRIu64 EOL, cpu->ts );
+                        retVal = TRACE_EV_MSG_RXED;
+                    }
+
+                    break;
                 }
-
-                break;
-            }
 
             // -----------------------------------------------------
             // CYCLECOUNT RELATED ACTIVITIES

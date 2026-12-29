@@ -1244,8 +1244,8 @@ static void _traceCB( void *d )
     /* The symbolizer and disassembler currently accept 32-bit addresses only.
      * Do not silently truncate a 64-bit ETMv4 address into that interface. */
     if ( cpu->addr != ADDRESS_UNKNOWN && cpu->addr > UINT32_MAX &&
-         ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
-           ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
+            ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
+              ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
     {
         _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT,
                            "========== Trace address 0x%016" PRIx64
@@ -1289,35 +1289,35 @@ static void _traceCB( void *d )
         switch ( r->options->traceProt )
         {
             case TRACE_PROT_ETM35:
-            {
-                char exName[20];
-                const char *name = TRACEExceptionNameM( cpu->exception, exName, sizeof( exName ) );
+                {
+                    char exName[20];
+                    const char *name = TRACEExceptionNameM( cpu->exception, exName, sizeof( exName ) );
 
-                /* The address in the packet is where the handler is. Where it will return to is not in the trace; it is */
-                /* wherever execution had got to, if that is known. It is not known after a return whose destination the */
-                /* trace source had not yet given, such as when one handler is entered straight from the end of another. */
-                if ( ( r->op.workingAddr != ( uint32_t )NO_DESTADDRESS ) && ( !r->stackDelPending ) )
-                {
-                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
-                                       cpu->exception, name, r->op.workingAddr, r->op.workingAddr );
-                }
-                else if ( r->exitNoAddr )
-                {
-                    /* Straight from the end of one handler into another, without going back to what was interrupted. */
-                    /* This is given the same way as ETMv4 trace sources give it.                                       */
-                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
-                                       cpu->exception, name, EXC_TAILCHAINED, EXC_TAILCHAINED );
-                }
-                else
-                {
-                    _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s), return address not known) ==========",
-                                       cpu->exception, name );
-                }
+                    /* The address in the packet is where the handler is. Where it will return to is not in the trace; it is */
+                    /* wherever execution had got to, if that is known. It is not known after a return whose destination the */
+                    /* trace source had not yet given, such as when one handler is entered straight from the end of another. */
+                    if ( ( r->op.workingAddr != ( uint32_t )NO_DESTADDRESS ) && ( !r->stackDelPending ) )
+                    {
+                        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
+                                           cpu->exception, name, r->op.workingAddr, r->op.workingAddr );
+                    }
+                    else if ( r->exitNoAddr )
+                    {
+                        /* Straight from the end of one handler into another, without going back to what was interrupted. */
+                        /* This is given the same way as ETMv4 trace sources give it.                                       */
+                        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s) at 0x%08x return to 0x%08x ) ==========",
+                                           cpu->exception, name, EXC_TAILCHAINED, EXC_TAILCHAINED );
+                    }
+                    else
+                    {
+                        _appendToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry (%d (%s), return address not known) ==========",
+                                           cpu->exception, name );
+                    }
 
-                /* Whatever was reported before this is now beyond being cancelled */
-                r->undo.valid = false;
-                break;
-            }
+                    /* Whatever was reported before this is now beyond being cancelled */
+                    r->undo.valid = false;
+                    break;
+                }
 
             case TRACE_PROT_MTB:
                 _appendRefToOPBuffer( r, NULL, r->op.currentLine, LT_EVENT, "========== Exception Entry ==========" );
@@ -1401,7 +1401,7 @@ static void _traceCB( void *d )
         r->stackDelPending = false;
         r->exitNoAddr = false;
         /* Whatever the state was, this is an explicit setting of an address, so we need to respect it */
-        r->op.workingAddr = (uint32_t)cpu->addr;
+        r->op.workingAddr = ( uint32_t )cpu->addr;
     }
     else if ( r->stackDelPending )
     {
@@ -1430,8 +1430,8 @@ static void _traceCB( void *d )
     {
         /* MTB-Specific mechanism: Execute instructions from the marked starting location to the indicated finishing one */
         /* Disposition is all 1's because every instruction is executed.                                                 */
-        r->op.workingAddr = (uint32_t)cpu->addr;
-        targetAddr        = (uint32_t)cpu->toAddr;
+        r->op.workingAddr = ( uint32_t )cpu->addr;
+        targetAddr        = ( uint32_t )cpu->toAddr;
         linearRun         = true;
         disposition       = 0xffffffff;
         _traceReport( V_DEBUG, "Linear run 0x%08" PRIx64 " to 0x%08" PRIx64 EOL,

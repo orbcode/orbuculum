@@ -229,14 +229,14 @@ static int _doInterfaceControlTransferDir( struct OrbtraceIf *o, uint8_t directi
 #endif
 
     int result = libusb_control_transfer(
-                         o->handle,
-                         direction | RQ_CLASS | RQ_INTERFACE,
-                         request,
-                         value,
-                         ( indexUpperHalf << 8 ) | interface,
-                         data,
-                         dlen,
-                         timeout
+                             o->handle,
+                             direction | RQ_CLASS | RQ_INTERFACE,
+                             request,
+                             value,
+                             ( indexUpperHalf << 8 ) | interface,
+                             data,
+                             dlen,
+                             timeout
                  );
 
 #ifdef WIN32

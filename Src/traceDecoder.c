@@ -719,6 +719,7 @@ void TRACEDecoderSetETM4Capabilities( struct TRACEDecoder *i, uint8_t vmidBytes,
                                       bool condPassFail )
 {
     assert( i );
+
     if ( i->protocol == TRACE_PROT_ETM4 )
     {
         ETM4DecoderConfigure( i->engine, vmidBytes, timestampBits, commitOption,

@@ -369,8 +369,8 @@ static void _traceCB( void *d )
     /* if these are the first data, then reset counters etc.  */
     /* The symbolizer and profile hash currently accept 32-bit addresses only. */
     if ( cpu->addr != ADDRESS_UNKNOWN && cpu->addr > UINT32_MAX &&
-         ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
-           ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
+            ( ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_ADDRESS ) ) ||
+              ( r->i.cpu.changeRecord & ( UINT64_C( 1 ) << EV_CH_EX_ENTRY ) ) || qEvent ) )
     {
         DBG_OUT( "Trace address 0x%016" PRIx64
                  " is outside the 32-bit symbolizer range" EOL, cpu->addr );
@@ -389,15 +389,18 @@ static void _traceCB( void *d )
                  cpu->qCount );
         incAddr = 0;
         disposition = 0;
+
         if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
         {
-            r->op.workingAddr = (uint32_t)cpu->addr;
+            r->op.workingAddr = ( uint32_t )cpu->addr;
             DBG_OUT( "Q address:%08" PRIx64 EOL, cpu->addr );
         }
+
         if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
         {
-            _callEvent( r, r->op.workingAddr, (uint32_t)cpu->addr );
+            _callEvent( r, r->op.workingAddr, ( uint32_t )cpu->addr );
         }
+
         TRACEStateChanged( &r->i, EV_CH_ENATOMS );
         return;
     }
@@ -411,7 +414,7 @@ static void _traceCB( void *d )
 
         if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
         {
-            r->op.workingAddr = (uint32_t)cpu->addr;
+            r->op.workingAddr = ( uint32_t )cpu->addr;
             DBG_OUT( "Got initial address %08x" EOL, r->op.workingAddr );
             r->sampling  = true;
         }
@@ -452,7 +455,7 @@ static void _traceCB( void *d )
                     if ( TRACEStateChanged( &r->i, EV_CH_ADDRESS ) )
                     {
                         DBG_OUT( "New addr %08" PRIx64 EOL, cpu->addr );
-                        r->op.workingAddr = (uint32_t)cpu->addr;
+                        r->op.workingAddr = ( uint32_t )cpu->addr;
                     }
 
                     _checkJumps( r );
@@ -465,10 +468,10 @@ static void _traceCB( void *d )
             if ( TRACEStateChanged( &r->i, EV_CH_EX_ENTRY ) )
             {
                 DBG_OUT( "INTERRUPT!!" EOL );
-                _callEvent( r, r->op.workingAddr, (uint32_t)cpu->addr );
+                _callEvent( r, r->op.workingAddr, ( uint32_t )cpu->addr );
             }
 
-            r->op.workingAddr = (uint32_t)cpu->addr;
+            r->op.workingAddr = ( uint32_t )cpu->addr;
             DBG_OUT( "A:%08" PRIx64 EOL, cpu->addr );
         }
 

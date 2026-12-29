@@ -542,7 +542,7 @@ static int _queryChannel( struct RunTime *r, enum Channel ch, const char *name )
         return -1;
     }
 
-    genericsFPrintf( stdout, "%s: %.2fV %.3fmA %.3fmW" EOL, name, (mv+5) / 1000.0, ua / 1000.0, mv*ua / 1000000.0 );
+    genericsFPrintf( stdout, "%s: %.2fV %.3fmA %.3fmW" EOL, name, ( mv + 5 ) / 1000.0, ua / 1000.0, mv * ua / 1000000.0 );
     return 0;
 }
 // ====================================================================================================

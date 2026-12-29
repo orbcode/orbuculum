@@ -121,7 +121,8 @@ static void _paintPixels( struct swMsg *m, struct RunTime *r )
         /* For whatever reason we aren't initialised yet */
         return;
     }
-    for ( int b = (m->len*8)/ORBLCD_GET_DEPTH( r->app->modeDescriptor ) - 1; b >= 0; b-- )
+
+    for ( int b = ( m->len * 8 ) / ORBLCD_GET_DEPTH( r->app->modeDescriptor ) - 1; b >= 0; b-- )
     {
         switch ( ORBLCD_DECODE_D( r->app->modeDescriptor ) )
         {
@@ -686,13 +687,13 @@ static void _intHandler( int sig )
     _r.ending = true;
 }
 // ====================================================================================================
-unsigned int extend(unsigned int value, unsigned int smallSize, unsigned int bigSize)
+unsigned int extend( unsigned int value, unsigned int smallSize, unsigned int bigSize )
 {
-  /* From https://bits.stephan-brumme.com/bitExtension.html */
-  /* e.g. to extend from 5 to 8 bits, use extend(x,5,8)     */
-  unsigned int leftShift  = bigSize - smallSize;
-  unsigned int rightShift = bigSize - leftShift;
-  return (value << leftShift) | (value >> rightShift);
+    /* From https://bits.stephan-brumme.com/bitExtension.html */
+    /* e.g. to extend from 5 to 8 bits, use extend(x,5,8)     */
+    unsigned int leftShift  = bigSize - smallSize;
+    unsigned int rightShift = bigSize - leftShift;
+    return ( value << leftShift ) | ( value >> rightShift );
 }
 // ====================================================================================================
 // ====================================================================================================
@@ -729,10 +730,10 @@ int main( int argc, char *argv[] )
     /* Load up default colour index map R3G2B3 */
     for ( int i = 0; i < 256; i++ )
     {
-      int blue = extend(i&0b00000011,2,8);
-      int green = extend((i&0b00011100)>>2,3,8);
-      int red = extend((i&0b11100000)>>5,3,8);
-      _r.app->map8to24bit[i] = (red<<16)|(green<<8)|(blue);
+        int blue = extend( i & 0b00000011, 2, 8 );
+        int green = extend( ( i & 0b00011100 ) >> 2, 3, 8 );
+        int red = extend( ( i & 0b11100000 ) >> 5, 3, 8 );
+        _r.app->map8to24bit[i] = ( red << 16 ) | ( green << 8 ) | ( blue );
     }
 
     while ( !_r.ending )
