@@ -42,8 +42,8 @@ const char *evName[DWT_NUM_EVENTS] = {"CPI", "Exc", "Slp", "LSU", "Fld", "Cyc"};
 struct visitedAddr                           /* Structure for Hashmap of visited/observed addresses */
 {
     uint32_t pc;                             /* Sampled address, which is the key for the hash */
-    uint64_t visits;
-    struct nameEntry *n;
+    uint64_t visits;                         /* Samples at this address in the current interval */
+    struct nameEntry n;                      /* What the address resolved to, kept for as long as the symbols are valid */
 
     UT_hash_handle hh;
 };
@@ -60,6 +60,7 @@ const char *protString[] = {"OFLOW", "ITM", NULL};
 
 #define FN_UNKNOWN_STR "Unknown"             /* Name for samples that match no function */
 #define OUTFILE_TMP_SUFFIX ".tmp"            /* Added to the name of the live file while it is being written */
+#define SYMBOL_CHECK_INTERVAL_US (500000)    /* How often to see if the ELF file has changed under us */
 #define EOF_POLL_INTERVAL_US (100000)        /* How often to look for more data in a file that is at its end */
 
 struct exceptionRecord                       /* Record of exception activity */
@@ -184,12 +185,12 @@ int64_t _timestamp( void )
 int _addresses_sort_fn( void *a, void *b )
 
 {
-    if ( ( ( ( struct visitedAddr * )a )->n->addr ) < ( ( ( struct visitedAddr * )b )->n->addr ) )
+    if ( ( ( ( struct visitedAddr * )a )->n.addr ) < ( ( ( struct visitedAddr * )b )->n.addr ) )
     {
         return -1;
     }
 
-    if ( ( ( ( struct visitedAddr * )a )->n->addr ) > ( ( ( struct visitedAddr * )b )->n->addr ) )
+    if ( ( ( ( struct visitedAddr * )a )->n.addr ) > ( ( ( struct visitedAddr * )b )->n.addr ) )
     {
         return 1;
     }
@@ -210,8 +211,8 @@ int _routines_sort_fn( void *a, void *b )
 /* Put addresses into the order that the report is merged in, so the tests here have to match those in the merge */
 
 {
-    const struct nameEntry *na = ( ( struct visitedAddr * )a )->n;
-    const struct nameEntry *nb = ( ( struct visitedAddr * )b )->n;
+    const struct nameEntry *na = &( ( struct visitedAddr * )a )->n;
+    const struct nameEntry *nb = &( ( struct visitedAddr * )b )->n;
     int r;
 
     if ( options.reportFilenames )
@@ -421,14 +422,22 @@ uint32_t _consolodateReport( struct reportLine **returnReport, uint32_t *returnR
     struct visitedAddr *a;
 
     uint32_t reportLines = 0;
-    struct reportLine *report = NULL;
     uint32_t total = 0;
+
+    /* There cannot be more lines than there are addresses, plus one for sleeping */
+    struct reportLine *report = ( struct reportLine * )malloc( sizeof( struct reportLine ) * ( HASH_COUNT( _r.addresses ) + 1 ) );
+
+    if ( !report )
+    {
+        genericsExit( -1, "Out of memory" EOL );
+    }
 
 
     /* Put the address into order of the file and function names */
     HASH_SORT( _r.addresses, _routines_sort_fn );
 
-    /* Now merge them together */
+    /* Now merge them together. The hash is kept from one interval to the next so that an address is only */
+    /* ever resolved once, which means that it also holds addresses that were not seen this time around.  */
     for ( a = _r.addresses; a != NULL; a = a->hh.next )
     {
         if ( !a->visits )
@@ -437,20 +446,13 @@ uint32_t _consolodateReport( struct reportLine **returnReport, uint32_t *returnR
         }
 
         if ( ( reportLines == 0 ) ||
-                ( ( options.reportFilenames ) &&  ( report[reportLines - 1].n->fileindex != a->n->fileindex ) ) ||
-                ( report[reportLines - 1].n->functionindex != a->n->functionindex ) ||
-                ( ( report[reportLines - 1].n->line != a->n->line ) && ( options.lineDisaggregation ) ) )
+                ( ( options.reportFilenames ) &&  ( report[reportLines - 1].n->fileindex != a->n.fileindex ) ) ||
+                ( report[reportLines - 1].n->functionindex != a->n.functionindex ) ||
+                ( ( report[reportLines - 1].n->line != a->n.line ) && ( options.lineDisaggregation ) ) )
         {
-            /* Make room for a report line */
+            /* Start a new report line */
             reportLines++;
-            report = ( struct reportLine * )realloc( report, sizeof( struct reportLine ) * ( reportLines ) );
-
-            if ( !report )
-            {
-                genericsExit( -1, "Out of memory" EOL );
-            }
-
-            report[reportLines - 1].n = a->n;
+            report[reportLines - 1].n = &a->n;
             report[reportLines - 1].count = 0;
         }
 
@@ -461,13 +463,6 @@ uint32_t _consolodateReport( struct reportLine **returnReport, uint32_t *returnR
 
 
     /* Now fold in any sleeping entries */
-    report = ( struct reportLine * )realloc( report, sizeof( struct reportLine ) * ( reportLines + 1 ) );
-
-    if ( !report )
-    {
-        genericsExit( -1, "Out of memory" EOL );
-    }
-
     report[reportLines].n = &sleepEntry;
     report[reportLines].count = _r.sleeps;
     reportLines++;
@@ -883,27 +878,21 @@ void _handlePCSample( struct pcSampleMsg *m, struct ITMDecoder *i )
         }
         else
         {
-            struct nameEntry n;
-
-            /* Find a matching name record if there is one */
-            if ( !SymbolLookup( _r.s, m->pc, &n ) )
-            {
-                /* Nothing matches, so do not let this be credited to whatever is at index 0 */
-                n.fileindex = NO_FILE;
-                n.functionindex = NO_FUNCTION;
-                n.line = 0;
-            }
-
             /* This is a new entry - record it against the sampled pc, which is what it is looked up by */
-
             a = ( struct visitedAddr * )calloc( 1, sizeof( struct visitedAddr ) );
             MEMCHECKV( a );
             a->visits = 1;
             a->pc = m->pc;
 
-            a->n = ( struct nameEntry * )malloc( sizeof( struct nameEntry ) );
-            MEMCHECKV( a->n );
-            memcpy( a->n, &n, sizeof( struct nameEntry ) );
+            /* Find a matching name record if there is one */
+            if ( !SymbolLookup( _r.s, m->pc, &a->n ) )
+            {
+                /* Nothing matches, so do not let this be credited to whatever is at index 0 */
+                a->n.fileindex = NO_FILE;
+                a->n.functionindex = NO_FUNCTION;
+                a->n.line = 0;
+            }
+
             HASH_ADD_INT( _r.addresses, pc, a );
         }
     }
@@ -916,11 +905,6 @@ void _flushHash( void )
 
     HASH_ITER( hh, _r.addresses, a, tmp )
     {
-        if ( a->n )
-        {
-            free( a->n );
-        }
-
         HASH_DEL( _r.addresses, a );
         free( a );
     }
@@ -1469,6 +1453,8 @@ int main( int argc, char *argv[] )
     uint32_t reportLines = 0;
     struct reportLine *report;
     bool alreadyReported = false;
+    bool symbolsValid = true;
+    int64_t nextSymbolCheck = 0;
 
     int64_t remainTime;
     int64_t thisTime;
@@ -1644,7 +1630,13 @@ int main( int argc, char *argv[] )
             }
 
             /* Check to make sure our symbols are still appropriate */
-            if ( !SymbolSetValid( &_r.s, options.elffile ) )
+            if ( ( !_r.s ) || ( thisTime >= nextSymbolCheck ) )
+            {
+                symbolsValid = SymbolSetValid( &_r.s, options.elffile );
+                nextSymbolCheck = thisTime + SYMBOL_CHECK_INTERVAL_US;
+            }
+
+            if ( !symbolsValid )
             {
                 /* Make sure old references are invalidated */
                 _flushHash();
@@ -1676,6 +1668,7 @@ int main( int argc, char *argv[] )
                     continue;
                 }
 
+                symbolsValid = true;
                 genericsReport( V_WARN, "Loaded %s" EOL, options.elffile );
 
                 if ( _r.s )
@@ -1724,8 +1717,9 @@ int main( int argc, char *argv[] )
 
                 /* ... and we are done with the report now, get rid of it */
                 free( report );
-                /* and, the hash of seen addresses! */
-                _flushHash();
+
+                /* The hash of seen addresses stays, with its counts already zeroed by the report, so that the */
+                /* addresses in it do not have to be looked up again. It only goes when the symbols change.    */
 
                 /* ...and zero the exception records */
                 for ( uint32_t e = 0; e < MAX_EXCEPTIONS; e++ )
