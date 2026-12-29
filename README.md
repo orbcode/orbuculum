@@ -235,7 +235,7 @@ What has to be installed first depends on the platform;
 | Linux (Debian 12) | `sudo apt-get install libusb-1.0-0-dev cmake pkg-config libczmq5-dev ncurses-dev libelf-dev libsdl2-dev libzstd-dev libcapstone-dev` | [3.3](#33-notes-for-linux) |
 | OSX      | `brew install libusb zmq sdl2 libelf`                                                     | [3.4](#34-notes-for-osx) |
 | FreeBSD  | `pkg install capstone libzmq3 ncurses libelf ninja meson`                                 | [3.5](#35-notes-for-freebsd) |
-| Windows (MSys2/MinGW-w64) | `pacman -S mingw-w64-x86_64-meson mingw-w64-x86_64-SDL2 ninja mingw-w64-x86_64-libusb mingw-w64-x86_64-libelf mingw-w64-x86_64-toolchain mingw-w64-x86_64-zeromq git` | [3.6](#36-notes-for-windows) |
+| Windows (MSys2/UCRT64) | `pacman -S mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-SDL2 ninja mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-libelf mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-zeromq git` | [3.6](#36-notes-for-windows) |
 
 Notes that apply to every platform;
 
@@ -274,7 +274,8 @@ automated with a `devd` file.
 
 ## 3.6 Notes for Windows
 
-MinGW-w64 from MSys2 is the recommended environment for building the Windows distribution. The easiest way to get a
+MinGW-w64 from MSys2, in its UCRT64 environment, is the recommended environment for building the Windows
+distribution. The older MINGW64 (msvcrt) environment no longer carries `zeromq` or `libelf`. The easiest way to get a
 proper one is to use [Chocolatey](https://community.chocolatey.org/packages/msys2). Ada and Fortran are not needed
 from the toolchain package.
 
