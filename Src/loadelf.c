@@ -26,6 +26,11 @@
 #include "generics.h"
 #include "readsource.h"
 
+/* Not every libelf knows the Arm symbol types; the one that Homebrew supplies does not */
+#ifndef STT_ARM_TFUNC
+    #define STT_ARM_TFUNC (13)
+#endif
+
 #define DP_MAX_LINE_LEN (4095)
 #define IS_INFO (true)
 #define NO_OFFSET (~( Dwarf_Off )0)

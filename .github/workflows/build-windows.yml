@@ -27,10 +27,10 @@ jobs:
             mingw-w64-ucrt-x86_64-meson
             mingw-w64-ucrt-x86_64-autotools
             mingw-w64-ucrt-x86_64-ca-certificates
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: ./orbuculum
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: ./libusb/src
           repository: Novakov/libusb
@@ -60,7 +60,7 @@ jobs:
           done | sort -u | while read -r dll; do
             cp -v "$dll" .
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: orbuculum-win64
           path: ./orbuculum/build/install/**/*.*

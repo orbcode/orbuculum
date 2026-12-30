@@ -4,15 +4,13 @@ name: Tests
 # the Arm reference decoder, and then a sample of it with the sanitizers on. The reference decoder is the OpenCSD
 # release pinned, by hash, in ci.sh, which downloads and builds it; it is kept from one run to the next.
 
-# Run for every push to main, for every pull request, and by hand (the 'Run workflow' button, or
-# 'gh workflow run test.yml') for any branch.
+# Run for every pull request, by hand (the 'Run workflow' button, or 'gh workflow run test.yml') for any branch, and
+# by the release workflow (release.yml), which is what runs for a push to main and builds nothing until this passes.
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   test:
@@ -22,13 +20,13 @@ jobs:
       - run: sudo apt-get update
       - run: sudo apt-get install -y libusb-1.0-0-dev libzmq3-dev libsdl2-dev libdwarf-dev libdw-dev libelf-dev libcapstone-dev libncurses-dev python3-pip ninja-build g++
       - run: sudo pip3 install meson==1.2.0
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: build-ci/opencsd
           key: opencsd-${{ runner.os }}-${{ hashFiles('Tests/orbmortem/ci.sh') }}
       - run: Tests/orbmortem/ci.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-logs

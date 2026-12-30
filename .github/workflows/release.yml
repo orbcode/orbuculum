@@ -1,8 +1,8 @@
 name: Release binaries
 
-# Builds Linux, OSX and Windows binaries and publishes them to a rolling
-# 'latest' release on every push to main. Pushing a v* tag additionally
-# creates a versioned release.
+# Runs the tests and then, only if they pass, builds Linux, OSX and Windows
+# binaries and publishes them to a rolling 'latest' release on every push to
+# main. Pushing a v* tag additionally creates a versioned release.
 #
 # Download links:
 #   https://github.com/orbcode/orbuculum/releases/download/latest/orbuculum-linux.tar.gz
@@ -25,18 +25,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   linux:
+    needs: test
     uses: ./.github/workflows/build-linux.yml
   osx:
+    needs: test
     uses: ./.github/workflows/build-osx.yml
   windows:
+    needs: test
     uses: ./.github/workflows/build-windows.yml
 
   release:
-    needs: [linux, osx, windows]
+    needs: [test, linux, osx, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
 
