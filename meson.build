@@ -63,62 +63,62 @@ endif
 
 # What it takes to read an image; anything built with Src/loadelf.c needs these
 elf_deps = [
-	libdwarf,
-	dependency('libelf'),
-	loadelf_deps,
+    libdwarf,
+    dependency('libelf'),
+    loadelf_deps,
 ]
 
 libusb_dep = [dependency('libusb-1.0')]
 orbuculum_deps = [
-	dependencies,
-	libusb_dep,
-	dependency('threads'),
+    dependencies,
+    libusb_dep,
+    dependency('threads'),
 ]
 
 orbcat_deps = [
-	dependencies,
+    dependencies,
 ]
 
 orbtop_deps = [
-	dependencies,
-	elf_deps,
+    dependencies,
+    elf_deps,
 ]
 
 orbdump_deps = [
-	dependencies,
+    dependencies,
 ]
 
 orbstat_deps = [
-	dependencies,
-	elf_deps,
+    dependencies,
+    elf_deps,
 ]
 
 orbmortem_deps = [
-	dependencies,
-	elf_deps,
-	dependency('ncurses', 'ncursesw'),
-	libcapstone,
+    dependencies,
+    elf_deps,
+    dependency('ncurses', 'ncursesw'),
+    libcapstone,
 ]
 
 orbprofile_deps = [
-	dependencies,
-	elf_deps,
-	dependency('threads'),
+    dependencies,
+    elf_deps,
+    dependency('threads'),
 ]
 
 orbtrace_deps = [
-	dependencies,
-	libusb_dep,
+    dependencies,
+    libusb_dep,
 ]
 
 orbzmq_deps = [
-	dependencies,
-	dependency('libzmq'),
+    dependencies,
+    dependency('libzmq'),
 ]
 
 orblcd_deps = [
-	dependencies,
-	libSDL2,
+    dependencies,
+    libSDL2,
 ]
 
 if host_machine.system() == 'windows'
@@ -157,7 +157,7 @@ liborb = library('orb',
         'Src/traceDecoder_mtb.c',
         'Src/traceDecoder.c',
         'Src/generics.c',
-	'Src/readsource.c'
+    'Src/readsource.c'
     ] + stream_src,
     include_directories: incdirs,
     dependencies: sockets,
@@ -184,7 +184,7 @@ executable('orbcat',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: orbcat_deps, 
+    dependencies: orbcat_deps,
     link_with: liborb,
     install: true,
 )

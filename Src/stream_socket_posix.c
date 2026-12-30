@@ -138,7 +138,8 @@ static enum TransmitResult _posixSocketStreamTransmit( struct Stream *stream, co
         {
             if ( errno == EINTR )
             {
-                return TRANSMIT_RESULT_TIMEOUT;
+                /* A signal arriving is not the time running out; go around again with what is left of it */
+                continue;
             }
 
             return TRANSMIT_RESULT_ERROR;
@@ -153,15 +154,10 @@ static enum TransmitResult _posixSocketStreamTransmit( struct Stream *stream, co
 
         if ( result < 0 )
         {
-            if ( errno == EAGAIN || errno == EWOULDBLOCK )
+            if ( errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR )
             {
-                /* Buffer filled up since select(): wait for space again */
+                /* Buffer filled up since select(), or a signal arrived before anything went: wait for space again */
                 continue;
-            }
-
-            if ( errno == EINTR )
-            {
-                return TRANSMIT_RESULT_TIMEOUT;
             }
 
             // report connection broken as error
