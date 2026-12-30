@@ -8,14 +8,9 @@ sockets = declare_dependency(
     dependencies: host_machine.system() == 'windows' ? [cc.find_library('ws2_32')] : []
 )
 
+# Include general dependencies
 dependencies = [
-    dependency('threads'),
-    dependency('libusb-1.0'),
-    dependency('libzmq'),
-    dependency('ncurses', 'ncursesw'),
-    dependency('libelf'),
     uicolours_default,
-    sockets,
 ]
 
 incdirs = include_directories(['Inc', 'Inc/external'])
@@ -46,7 +41,6 @@ add_project_arguments('-Wno-error=deprecated-declarations', language: 'c')
 add_project_arguments(['-include', 'uicolours_default.h'], language: 'c')
 
 libdwarf = subproject('libdwarf', default_options: ['werror=true']).get_variable('libdwarf')
-dependencies += libdwarf
 
 # C++ names are demangled by the C++ runtime, if there is one to be had. It is done without if not.
 loadelf_deps = []
@@ -66,6 +60,66 @@ libSDL2 = dependency('SDL2', required: false)
 if not libSDL2.found()
     libSDL2 = disabler()
 endif
+
+# What it takes to read an image; anything built with Src/loadelf.c needs these
+elf_deps = [
+	libdwarf,
+	dependency('libelf'),
+	loadelf_deps,
+]
+
+libusb_dep = [dependency('libusb-1.0')]
+orbuculum_deps = [
+	dependencies,
+	libusb_dep,
+	dependency('threads'),
+]
+
+orbcat_deps = [
+	dependencies,
+]
+
+orbtop_deps = [
+	dependencies,
+	elf_deps,
+]
+
+orbdump_deps = [
+	dependencies,
+]
+
+orbstat_deps = [
+	dependencies,
+	elf_deps,
+]
+
+orbmortem_deps = [
+	dependencies,
+	elf_deps,
+	dependency('ncurses', 'ncursesw'),
+	libcapstone,
+]
+
+orbprofile_deps = [
+	dependencies,
+	elf_deps,
+	dependency('threads'),
+]
+
+orbtrace_deps = [
+	dependencies,
+	libusb_dep,
+]
+
+orbzmq_deps = [
+	dependencies,
+	dependency('libzmq'),
+]
+
+orblcd_deps = [
+	dependencies,
+	libSDL2,
+]
 
 if host_machine.system() == 'windows'
     stream_src = [
@@ -119,7 +173,7 @@ executable('orbuculum',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: orbuculum_deps,
     link_with: liborb,
     install: true,
 )
@@ -130,7 +184,7 @@ executable('orbcat',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: orbcat_deps, 
     link_with: liborb,
     install: true,
 )
@@ -144,7 +198,7 @@ orbtop = executable('orbtop',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + loadelf_deps,
+    dependencies: orbtop_deps,
     link_with: liborb,
     install: true,
 )
@@ -155,7 +209,7 @@ executable('orbdump',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: orbdump_deps,
     link_with: liborb,
     install: true,
 )
@@ -169,7 +223,7 @@ orbstat = executable('orbstat',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + loadelf_deps,
+    dependencies: orbstat_deps,
     link_with: liborb,
     install: true,
 )
@@ -183,9 +237,7 @@ orbmortem = executable('orbmortem',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + loadelf_deps + [
-        libcapstone,
-    ],
+    dependencies: orbmortem_deps,
     link_with: liborb,
     install: true,
 )
@@ -199,7 +251,7 @@ executable('orbprofile',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + loadelf_deps,
+    dependencies: orbprofile_deps,
     link_with: liborb,
     install: true,
 )
@@ -211,7 +263,7 @@ executable('orbtrace',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: orbtrace_deps,
     link_with: liborb,
     install: true,
 )
@@ -222,7 +274,7 @@ executable('orbzmq',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: orbzmq_deps,
     link_with: liborb,
     install: true,
 )
@@ -233,9 +285,7 @@ executable('orblcd',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + [
-        libSDL2,
-    ],
+    dependencies: orblcd_deps,
     link_with: liborb,
     install: true,
 )
@@ -262,7 +312,7 @@ disclass = executable('disclass',
         'Src/loadelf_disassemble.c',
     ],
     include_directories: incdirs,
-    dependencies: dependencies + loadelf_deps + [
+    dependencies: dependencies + elf_deps + [
         libcapstone,
     ],
     link_with: liborb,
@@ -391,7 +441,7 @@ if python3.found()
     symlook = executable('symlook',
         sources: ['Tests/symbols/symlook.c', 'Src/symbols.c', 'Src/loadelf.c'],
         include_directories: incdirs,
-        dependencies: dependencies + loadelf_deps,
+        dependencies: dependencies + elf_deps,
         link_with: liborb,
         install: false,
     )
