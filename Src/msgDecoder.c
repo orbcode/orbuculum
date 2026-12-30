@@ -54,7 +54,7 @@ static bool _handlePCSample( struct ITMPacket *packet, struct pcSampleMsg *decod
     else
     {
         decoded->sleep = false;
-        decoded->pc = ( packet->d[3] << 24 ) | ( packet->d[2] << 16 ) | ( packet->d[1] << 8 ) | ( packet->d[0] );
+        decoded->pc = ( ( uint32_t )packet->d[3] << 24 ) | ( packet->d[2] << 16 ) | ( packet->d[1] << 8 ) | ( packet->d[0] );
     }
 
     return true;
@@ -80,7 +80,7 @@ static bool _handleDataRWWP( struct ITMPacket *packet, struct watchMsg *decoded 
             break;
 
         default:
-            decoded->data = ( packet->d[0] ) | ( ( packet->d[1] ) << 8 ) | ( ( packet->d[2] ) << 16 ) | ( ( packet->d[3] ) << 24 );
+            decoded->data = ( packet->d[0] ) | ( ( packet->d[1] ) << 8 ) | ( ( packet->d[2] ) << 16 ) | ( ( uint32_t )packet->d[3] << 24 );
             break;
     }
 
@@ -94,7 +94,7 @@ static bool _handleDataAccessWP( struct ITMPacket *packet, struct wptMsg *decode
 {
     decoded->msgtype = MSG_DATA_ACCESS_WP;
     decoded->comp = ( packet->srcAddr >> 1 ) & 0x3;
-    decoded->data = ( packet->d[0] ) | ( ( packet->d[1] ) << 8 ) | ( ( packet->d[2] ) << 16 ) | ( ( packet->d[3] ) << 24 );
+    decoded->data = ( packet->d[0] ) | ( ( packet->d[1] ) << 8 ) | ( ( packet->d[2] ) << 16 ) | ( ( uint32_t )packet->d[3] << 24 );
     return true;
 }
 // ====================================================================================================
@@ -166,7 +166,7 @@ static bool _handleSW( struct ITMPacket *packet, struct swMsg *decoded )
 
     /* Build 32 bit value the long way around to avoid type-punning issues */
     decoded->value =
-                ( packet->d[3] << 24 ) |
+                ( ( uint32_t )packet->d[3] << 24 ) |
                 ( packet->d[2] << 16 ) |
                 ( packet->d[1] << 8 ) |
                 ( packet->d[0] );
@@ -182,7 +182,7 @@ static bool _handleNISYNC( struct ITMPacket *packet, struct nisyncMsg *decoded )
                 ( packet->d[1] & 0xFE ) |
                 ( packet->d[2] << 8 ) |
                 ( packet->d[3] << 16 ) |
-                ( packet->d[4] << 24 );
+                ( ( uint32_t )packet->d[4] << 24 );
     return true;
 }
 // ====================================================================================================

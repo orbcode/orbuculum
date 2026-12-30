@@ -1,16 +1,21 @@
 name: Build Linux binaries
 
 on:
-  - push
   - pull_request
   - workflow_call
+
+# A newer commit on the same pull request replaces a run that is still going. github.workflow is the name of the
+# calling workflow when this one is called, so the group is never the caller's own.
+concurrency:
+  group: ${{ github.workflow }}-linux-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
       - run: sudo apt-get update
-      - run: sudo apt-get install -y libusb-1.0-0-dev libzmq3-dev meson libsdl2-dev libdwarf-dev libdw-dev libelf-dev libcapstone-dev python3-pip ninja-build
+      - run: sudo apt-get install -y libusb-1.0-0-dev libzmq3-dev libsdl2-dev libdwarf-dev libdw-dev libelf-dev libcapstone-dev python3-pip ninja-build
       - run: sudo pip3 install meson==1.2.0
       - uses: actions/checkout@v7
       - run: meson setup ./build

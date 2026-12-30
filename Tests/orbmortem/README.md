@@ -52,7 +52,7 @@ That makes two builds under `build-ci/` and runs the tests on each;
 | `full`     | `-Dreference_decoder=enabled -Dreference_decoder_dir=... -Dorbmortem_tests=full` | Every generated trace, about 175,000, and the reference decoder on all of the captures, all of the speculative ETMv4 traces and all of the ETMv3 ones |
 | `sanitize` | `-Db_sanitize=address,undefined`                                   | What a plain `meson test` does, stopping at the first sanitizer report |
 
-`--quick`, `--no-reference` (nothing is downloaded) and `--no-sanitize` cut it down; `--keep` reuses the builds.
+`--quick`, `--no-reference` (nothing is downloaded), `--no-sanitize` and `--sanitize-only` cut it down; `--keep` reuses the builds.
 `--hardware=f730` (or `f427`) adds the tests on hardware (below) to the first build, for a machine that has the target
 connected. The exit code is zero only if everything passed. All of it, from nothing and including the two builds and
 the tests on hardware, is under three minutes on a 32 processor machine.

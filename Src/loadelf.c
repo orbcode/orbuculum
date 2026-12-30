@@ -1905,6 +1905,13 @@ struct symbolLineStore *symbolLineAt( struct symbol *p, symbolMemaddr addr )
 
 {
     assert( p );
+
+    /* An image with no debug information has no lines, and no table of them to search */
+    if ( !p->nlines )
+    {
+        return NULL;
+    }
+
     struct symbolLineStore **l = ( struct symbolLineStore ** )bsearch( &addr, p->line, p->nlines, sizeof( struct symbolLineStore * ), _matchLine );
     return l ? *l : NULL;
 }

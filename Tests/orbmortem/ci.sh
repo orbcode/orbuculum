@@ -4,7 +4,8 @@
 # Everything that can be tested without hardware, for use from CI or before a release, and with --hardware what
 # needs it as well.
 #
-#   Tests/orbmortem/ci.sh [--quick] [--no-reference] [--no-sanitize] [--keep] [--hardware=<target>] [<directory for the builds>]
+#   Tests/orbmortem/ci.sh [--quick] [--no-reference] [--no-sanitize | --sanitize-only] [--keep] [--hardware=<target>]
+#                         [<directory for the builds>]
 #
 # 1: A build with the Arm reference decoder (OpenCSD) in it, and the whole of the test suite run on that; every
 #    capture, every generated trace (about 175,000 of them), and both decoders compared on all of the ones that the
@@ -17,6 +18,7 @@
 #   --quick          A few thousand generated traces in 1 (what a plain 'meson test' does), not all of them
 #   --no-reference   Leave the reference decoder out. Nothing is then downloaded.
 #   --no-sanitize    Leave 2 out
+#   --sanitize-only  Leave 1 out. Nothing is then downloaded. With --no-sanitize the two halves can be run side by side.
 #   --keep           Use the builds that are already there, if there are any, in place of starting again
 #   --hardware=<t>   Target <t> (a profile in targets/, for example f730) is connected through an ORBTrace probe; run the tests
 #                    that use it (hwtest.sh) as part of 1. Skipped, not failed, if there is no probe.
@@ -39,6 +41,7 @@ REFERENCE=enabled
 OPENCSD_VERSION=1.9.0
 OPENCSD_HASH=dd797682cdf31234515649d2ea3d289c3ab519af3fbcd58938f483de9a64dd9d
 OPENCSD_URL=https://github.com/Linaro/OpenCSD/archive/refs/tags/v$OPENCSD_VERSION.tar.gz
+FULL=1
 SANITIZE=1
 KEEP=0
 HARDWARE=
@@ -49,6 +52,7 @@ for a in "$@"; do
         --quick)        LEVEL=quick ;;
         --no-reference) REFERENCE=disabled ;;
         --no-sanitize)  SANITIZE=0 ;;
+        --sanitize-only) FULL=0 ;;
         --keep)         KEEP=1 ;;
         --hardware=*)   HARDWARE=${a#--hardware=} ;;
         -h|--help)      sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -56,6 +60,11 @@ for a in "$@"; do
         *)              ROOT=$a ;;
     esac
 done
+
+if [ $FULL = 0 ] && [ $SANITIZE = 0 ]; then
+    echo "--no-sanitize and --sanitize-only together leave nothing to run" >&2
+    exit 2
+fi
 
 ROOT=${ROOT:-$REPO/build-ci}
 RESULT=0
@@ -139,6 +148,10 @@ fetch_reference() {
 
 REFERENCE_ARGS=()
 
+if [ $FULL = 0 ]; then
+    REFERENCE=disabled
+fi
+
 if [ "$REFERENCE" = enabled ]; then
     if fetch_reference; then
         REFERENCE_ARGS=("-Dreference_decoder_dir=$OPENCSD_DIR")
@@ -149,7 +162,9 @@ if [ "$REFERENCE" = enabled ]; then
     fi
 fi
 
-stage full 1 "${REFERENCE_ARGS[@]}" -Dreference_decoder=$REFERENCE -Dorbmortem_tests=$LEVEL -Dorbmortem_hardware=$HARDWARE
+if [ $FULL = 1 ]; then
+    stage full 1 "${REFERENCE_ARGS[@]}" -Dreference_decoder=$REFERENCE -Dorbmortem_tests=$LEVEL -Dorbmortem_hardware=$HARDWARE
+fi
 
 if [ $SANITIZE = 1 ]; then
     # Leaks are not what is being looked for, and there are known ones at exit. Anything else stops the run there.

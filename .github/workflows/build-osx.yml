@@ -1,13 +1,18 @@
 name: Build OSX binaries
 
 on:
-  - push
   - pull_request
   - workflow_call
 
+# A newer commit on the same pull request replaces a run that is still going. github.workflow is the name of the
+# calling workflow when this one is called, so the group is never the caller's own.
+concurrency:
+  group: ${{ github.workflow }}-osx-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   osx:
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - run: python3 -m pip config set global.break-system-packages true
       - run: brew install libusb zmq sdl2 libelf

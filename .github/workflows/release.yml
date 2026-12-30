@@ -1,8 +1,10 @@
 name: Release binaries
 
-# Runs the tests and then, only if they pass, builds Linux, OSX and Windows
-# binaries and publishes them to a rolling 'latest' release on every push to
-# main. Pushing a v* tag additionally creates a versioned release.
+# Runs the tests and builds Linux, OSX and Windows binaries side by side and
+# then, only if all of that passed, publishes the binaries to a rolling
+# 'latest' release on every push to main. Pushing a v* tag additionally
+# creates a versioned release; the tests are not run again for a tag, on the
+# understanding that a tag is put on a commit that main has already tested.
 #
 # Download links:
 #   https://github.com/orbcode/orbuculum/releases/download/latest/orbuculum-linux.tar.gz
@@ -26,20 +28,25 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     uses: ./.github/workflows/test.yml
 
   linux:
-    needs: test
     uses: ./.github/workflows/build-linux.yml
   osx:
-    needs: test
     uses: ./.github/workflows/build-osx.yml
   windows:
-    needs: test
     uses: ./.github/workflows/build-windows.yml
 
   release:
     needs: [test, linux, osx, windows]
+    # The tests are skipped for a tag, and a job with a skipped need is itself skipped unless it says otherwise
+    if: >-
+      ${{ !cancelled() &&
+          (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+          needs.linux.result == 'success' &&
+          needs.osx.result == 'success' &&
+          needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8

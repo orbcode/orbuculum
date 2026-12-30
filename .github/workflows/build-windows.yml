@@ -1,13 +1,21 @@
 name: Build Windows binaries
 
 on:
-  - push
   - pull_request
   - workflow_call
+
+# A newer commit on the same pull request replaces a run that is still going. github.workflow is the name of the
+# calling workflow when this one is called, so the group is never the caller's own.
+concurrency:
+  group: ${{ github.workflow }}-win64-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   win64:
     runs-on: windows-latest
+    env:
+      # The libusb that is built here. A change to it is a change to the key of the cache below.
+      LIBUSB_REF: d67cf6868b91c5972aa4225caf9b924f25a9bda6
     defaults:
       run:
         shell: msys2 {0}
@@ -30,18 +38,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: ./orbuculum
+
+      # libusb is built from a pinned commit, so what it installs is kept from one run to the next
+      - uses: actions/cache@v6
+        id: libusb
+        with:
+          path: libusb/install
+          key: libusb-${{ runner.os }}-ucrt64-${{ env.LIBUSB_REF }}
       - uses: actions/checkout@v7
+        if: steps.libusb.outputs.cache-hit != 'true'
         with:
           path: ./libusb/src
           repository: Novakov/libusb
-          ref: d67cf6868b91c5972aa4225caf9b924f25a9bda6
-
+          ref: ${{ env.LIBUSB_REF }}
       - run: ./bootstrap.sh
+        if: steps.libusb.outputs.cache-hit != 'true'
         working-directory: ./libusb/src
       - run: mkdir ./libusb/build
+        if: steps.libusb.outputs.cache-hit != 'true'
       - run: ../src/configure --prefix=`realpath ../install`
+        if: steps.libusb.outputs.cache-hit != 'true'
         working-directory: ./libusb/build
       - run: make -j4 install
+        if: steps.libusb.outputs.cache-hit != 'true'
         working-directory: ./libusb/build
 
       - run: "export PKG_CONFIG_PATH=`realpath ../libusb/install/lib/pkgconfig` && meson setup ./build --prefix A:/"

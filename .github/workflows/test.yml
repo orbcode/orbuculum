@@ -1,34 +1,51 @@
 name: Tests
 
-# Everything that can be tested without hardware (Tests/orbmortem/ci.sh); the test suite in full, checked against
-# the Arm reference decoder, and then a sample of it with the sanitizers on. The reference decoder is the OpenCSD
-# release pinned, by hash, in ci.sh, which downloads and builds it; it is kept from one run to the next.
+# Everything that can be tested without hardware (Tests/orbmortem/ci.sh), as two jobs side by side; the test suite
+# in full, checked against the Arm reference decoder, and a sample of it with the sanitizers on. The reference
+# decoder is the OpenCSD release pinned, by hash, in ci.sh, which downloads and builds it; it is kept from one run
+# to the next.
 
 # Run for every pull request, by hand (the 'Run workflow' button, or 'gh workflow run test.yml') for any branch, and
-# by the release workflow (release.yml), which is what runs for a push to main and builds nothing until this passes.
+# by the release workflow (release.yml), which is what runs for a push to main and releases nothing until this passes.
 
 on:
   pull_request:
   workflow_dispatch:
   workflow_call:
 
+# A newer commit on the same branch or pull request replaces a run that is still going. github.workflow is the name
+# of the calling workflow when this one is called, so a run from release.yml and one made by hand do not collide.
+concurrency:
+  group: ${{ github.workflow }}-tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: full
+            args: --no-sanitize
+          - build: sanitize
+            args: --sanitize-only
+    name: test (${{ matrix.build }})
     steps:
       - run: sudo apt-get update
       - run: sudo apt-get install -y libusb-1.0-0-dev libzmq3-dev libsdl2-dev libdwarf-dev libdw-dev libelf-dev libcapstone-dev libncurses-dev python3-pip ninja-build g++
       - run: sudo pip3 install meson==1.2.0
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
+        if: matrix.build == 'full'
         with:
           path: build-ci/opencsd
           key: opencsd-${{ runner.os }}-${{ hashFiles('Tests/orbmortem/ci.sh') }}
-      - run: Tests/orbmortem/ci.sh
+      - run: Tests/orbmortem/ci.sh ${{ matrix.args }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-logs
+          name: test-logs-${{ matrix.build }}
           path: build-ci/*/meson-logs/*.txt
           if-no-files-found: warn

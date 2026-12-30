@@ -1,7 +1,5 @@
-[![Build Linux binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-linux.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-linux.yml)
-[![Build Windows binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-windows.yml)
-[![Build OSX binaries](https://github.com/orbcode/orbuculum/actions/workflows/build-osx.yml/badge.svg)](https://github.com/orbcode/orbuculum/actions/workflows/build-osx.yml)
-[![Discord](https://img.shields.io/discord/613131135903596547?logo=discord)](https://discord.gg/P7FYThy)
+[![Build and release](https://github.com/orbcode/orbuculum/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/orbcode/orbuculum/actions/workflows/release.yml?query=branch%3Amain)
+[![Discord](https://img.shields.io/discord/1583611185230774367?logo=discord)](https://discord.gg/PReMFV8RDC)
 
 ![Screenshot](https://raw.githubusercontent.com/orbcode/orbuculum/main/Docs/title.png)
 
@@ -39,7 +37,7 @@ An Orbuculum is a Crystal Ball, used for seeing things that would be otherwise i
 11. [Version and status](#11-version-and-status)
 12. [Abbreviations](#12-abbreviations)
 
-Interactive help is on the [Discord channel](https://discord.gg/P7FYThy). Walkthroughs of many uses of the suite are
+Interactive help is on the [Discord channel](https://discord.gg/PReMFV8RDC). Walkthroughs of many uses of the suite are
 at [Orbcode](https://www.orbcode.org), especially in the 'Data Feed' section. What has changed recently is in
 [CHANGES.md](CHANGES.md).
 
@@ -1101,8 +1099,9 @@ What each test checks, where the reference results come from and how new capture
 
 ## 10.1 What Continuous Integration runs
 
-Continuous Integration runs `Tests/orbmortem/ci.sh` for every push and pull request
-(`.github/workflows/test.yml`). The same script can be run by hand before a change is sent in;
+Continuous Integration runs `Tests/orbmortem/ci.sh` for every pull request, and for every push to `main` before
+anything is released (`.github/workflows/test.yml`). It runs the two builds below as two jobs, side by side, with
+`--no-sanitize` and `--sanitize-only`. The same script can be run by hand before a change is sent in;
 
 ```
 $ Tests/orbmortem/ci.sh
@@ -1135,6 +1134,7 @@ nothing, takes under three minutes on a 32 processor machine.
 | `--quick`             | Decode a few thousand generated traces and not all of them                                 |
 | `--no-reference`      | Leave the reference decoder out. Nothing is then downloaded                                |
 | `--no-sanitize`       | Leave the second build out                                                                 |
+| `--sanitize-only`     | Leave the first build out. Nothing is then downloaded                                      |
 | `--keep`              | Use the builds that are already there, and do not start again                              |
 | `--hardware=<target>` | Also run the tests that need a target (see [10.3](#103-tests-on-hardware))                 |
 
