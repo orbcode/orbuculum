@@ -1,0 +1,21 @@
+S	00000000	10	GLOBAL	at_zero	at_zero
+S	00000010	a	GLOBAL	kept	kept
+S	0000001a	a	GLOBAL	main	main
+A	00000000	zero.c	13
+A	00000002	zero.c	14
+A	00000004	zero.c	14
+A	00000006	zero.c	15
+A	00000008	zero.c	15
+A	0000000a	zero.c	15
+A	0000000c	zero.c	15
+A	0000000e	zero.c	15
+A	00000010	zero.c	18
+A	00000012	zero.c	19
+A	00000014	zero.c	19
+A	00000016	zero.c	20
+A	00000018	zero.c	20
+A	0000001a	zero.c	23
+A	0000001c	zero.c	24
+A	0000001e	zero.c	24
+A	00000020	zero.c	24
+A	00000022	zero.c	25

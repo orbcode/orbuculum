@@ -97,7 +97,6 @@ struct                                       /* Record for options, either defau
     char *deleteMaterial;                    /* Material to delete off filenames for target */
 
     char *elffile;                           /* Target program config */
-    char *odoptions;                         /* Options to pass directly to objdump */
 
     char *json;                              /* Output in JSON format rather than human readable, either '-' for screen or filename */
     char *outfile;                           /* File to output current information */
@@ -986,7 +985,6 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
     genericsFPrintf( stderr, "    -o, --output-file:  <filename> to be used for output live file" EOL );
-    genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
     genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -P, --pace:         <microseconds> delay in block of data transmission to clients" EOL );
     genericsFPrintf( stderr, "    -r, --routines:     <routines> to record in live file (default %d routines)" EOL, options.maxRoutines );
@@ -996,8 +994,6 @@ void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -v, --verbose:      <level> Verbose mode 0(errors)..3(debug)" EOL );
     genericsFPrintf( stderr, "    -V, --version:      Print version and exit" EOL );
     genericsFPrintf( stderr, "    -x, --eof:          When reading from file, report and terminate at end of file" EOL );
-    genericsFPrintf( stderr, EOL "Environment Variables;" EOL );
-    genericsFPrintf( stderr, "  OBJDUMP: to use non-standard obbdump binary" EOL );
 }
 // ====================================================================================================
 void _printVersion( void )
@@ -1023,7 +1019,6 @@ static struct option _longOptions[] =
     {"no-colour", no_argument, NULL, 'M'},
     {"no-color", no_argument, NULL, 'M'},
     {"output-file", required_argument, NULL, 'o'},
-    {"objdump-opts", required_argument, NULL, 'O'},
     {"protocol", required_argument, NULL, 'p'},
     {"pace", required_argument, NULL, 'P'},
     {"routines", required_argument, NULL, 'r'},
@@ -1064,7 +1059,7 @@ errcode _processOptions( int argc, char *argv[] )
     bool portExplicit = false;
     long num;
 
-    while ( ( c = getopt_long ( argc, argv, "c:d:DEe:f:g:hVI:j:lMnO:o:p:P:r:Rs:t:v:x", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "c:d:DEe:f:g:hVI:j:lMno:p:P:r:Rs:t:v:x", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
@@ -1195,12 +1190,6 @@ errcode _processOptions( int argc, char *argv[] )
                 break;
 
             // ------------------------------------
-
-            case 'O':
-                options.odoptions = optarg;
-                break;
-
-            // ------------------------------------
             case 'v':
                 if ( !isdigit( *optarg ) )
                 {
@@ -1328,7 +1317,6 @@ errcode _processOptions( int argc, char *argv[] )
     genericsReport( V_INFO, "C++ Demangle     : %s" EOL, options.demangle ? "true" : "false" );
     genericsReport( V_INFO, "Display Interval : %" PRId64 " ms" EOL, options.displayInterval / 1000 );
     genericsReport( V_INFO, "Log File         : %s" EOL, options.logfile ? options.logfile : "None" );
-    genericsReport( V_INFO, "Objdump options  : %s" EOL, options.odoptions ? options.odoptions : "None" );
 
     switch ( options.protocol )
     {
@@ -1470,17 +1458,18 @@ int main( int argc, char *argv[] )
 
     genericsScreenHandling( !options.mono );
 
+    if ( ( options.demangle ) && ( !SymbolCanDemangle() ) )
+    {
+        genericsReport( V_WARN, "This build cannot demangle C++ names, so they will be shown as they are in the elf file" EOL );
+    }
+
     /* Check we've got _some_ symbols to start from */
-    r = SymbolSetCreate( &_r.s, options.elffile, options.deleteMaterial, options.demangle, true, true, options.odoptions );
+    r = SymbolSetCreate( &_r.s, options.elffile, options.deleteMaterial, options.demangle, true );
 
     switch ( r )
     {
         case SYMBOL_NOELF:
             genericsExit( -1, "Elf file or symbols in it not found" EOL );
-            break;
-
-        case SYMBOL_NOOBJDUMP:
-            genericsExit( -1, "No objdump found" EOL );
             break;
 
         case SYMBOL_UNSPECIFIED:
@@ -1641,16 +1630,12 @@ int main( int argc, char *argv[] )
                 /* Make sure old references are invalidated */
                 _flushHash();
 
-                r = SymbolSetCreate( &_r.s, options.elffile, options.deleteMaterial, options.demangle, true, true, options.odoptions );
+                r = SymbolSetCreate( &_r.s, options.elffile, options.deleteMaterial, options.demangle, true );
 
                 switch ( r )
                 {
                     case SYMBOL_NOELF:
                         genericsReport( V_WARN, "Elf file or symbols in it not found" EOL );
-                        break;
-
-                    case SYMBOL_NOOBJDUMP:
-                        genericsExit( -1, "No objdump found" EOL );
                         break;
 
                     case SYMBOL_UNSPECIFIED:

@@ -54,7 +54,6 @@ struct Options                           /* Record for options, either defaults 
     bool truncateDeleteMaterial;         /* Do we want this material totally removing from file references? */
 
     char *elffile;                       /* Target program config */
-    char *odoptions;                     /* Options to pass directly to objdump */
 
     int traceChannel;                    /* ITM Channel used for trace */
     int fileChannel;                     /* ITM Channel used for file output */
@@ -415,7 +414,6 @@ static void _printHelp( struct RunTime *r )
     genericsFPrintf( stderr, "    -I, --interval:     <Interval>: Time to sample (in mS)" EOL );
     genericsFPrintf( stderr, "    -n, --itm-sync:     Enforce sync requirement for ITM (i.e. ITM needs to issue syncs)" EOL );
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
-    genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
     genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ITM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -t, --tag:          <stream>: Which OFLOW tag to use (normally 1)" EOL );
@@ -445,7 +443,6 @@ static struct option _longOptions[] =
     {"itm-sync", no_argument, NULL, 'n'},
     {"no-colour", no_argument, NULL, 'M'},
     {"no-color", no_argument, NULL, 'M'},
-    {"objdump-opts", required_argument, NULL, 'O'},
     {"protocol", required_argument, NULL, 'p'},
     {"server", required_argument, NULL, 's'},
     {"tag", required_argument, NULL, 't'},
@@ -465,7 +462,7 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     bool serverExplicit = false;
     bool portExplicit = false;
 
-    while ( ( c = getopt_long ( argc, argv, "Dd:e:Ef:g:hI:nO:p:s:t:Tv:Vy:z:", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "Dd:e:Ef:g:hI:np:s:t:Tv:Vy:z:", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
@@ -521,12 +518,6 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
             // ------------------------------------
             case 'n':
                 r->options->forceITMSync = false;
-                break;
-
-            // ------------------------------------
-
-            case 'O':
-                r->options->odoptions = optarg;
                 break;
 
             // ------------------------------------
@@ -663,7 +654,6 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     genericsReport( V_INFO, "DOT file        : %s" EOL, r->options->dotfile ? r->options->dotfile : "None" );
     genericsReport( V_INFO, "ForceSync       : %s" EOL, r->options->forceITMSync ? "true" : "false" );
     genericsReport( V_INFO, "Sample Duration : %d mS" EOL, r->options->sampleDuration );
-    genericsReport( V_INFO, "Objdump options  : %s" EOL, r->options->odoptions ? r->options->odoptions : "None" );
 
     switch ( r->options->protocol )
     {
@@ -781,16 +771,12 @@ int main( int argc, char *argv[] )
         /* We need symbols constantly while running ... lets get them */
         if ( !SymbolSetValid( &_r.s, _r.options->elffile ) )
         {
-            r = SymbolSetCreate( &_r.s, _r.options->elffile, _r.options->deleteMaterial, _r.options->demangle, true, true, _r.options->odoptions );
+            r = SymbolSetCreate( &_r.s, _r.options->elffile, _r.options->deleteMaterial, _r.options->demangle, true );
 
             switch ( r )
             {
                 case SYMBOL_NOELF:
                     genericsExit( -1, "Elf file or symbols in it not found" EOL );
-                    break;
-
-                case SYMBOL_NOOBJDUMP:
-                    genericsExit( -1, "No objdump found" EOL );
                     break;
 
                 case SYMBOL_UNSPECIFIED:

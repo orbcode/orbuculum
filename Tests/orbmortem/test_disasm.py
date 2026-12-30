@@ -72,7 +72,7 @@ def encodings():
         yield (0xE800 + rnd.randrange(0x1800), rnd.getrandbits(16))
 
 
-def expected(kind, dest, link, addr, size):
+def expected(kind, dest, link, addr, size, ret=False):
     if kind == ref.NONE:
         return ('-', 0xFFFFFFFF)
     if kind == ref.DIRECT:
@@ -80,7 +80,7 @@ def expected(kind, dest, link, addr, size):
     if kind == ref.NEXT:
         return ('JI', addr + size)
     if kind == ref.INDIRECT:
-        return ('JC' if link else 'J', 0xFFFFFFFF)
+        return (('JC' if link else 'J') + ('T' if ret else ''), 0xFFFFFFFF)
     raise ValueError(kind)
 
 
@@ -124,6 +124,7 @@ def main():
     errors = 0
     counts = {}
     undecoded = 0
+    returns = 0
 
     for i, ((hw1, hw2), line) in enumerate(zip(encs, lines)):
         addr = BASE + i * SLOT
@@ -145,7 +146,9 @@ def main():
             if gflags != '-':
                 problem = 'flags %s, expected none' % gflags
         else:
-            eflags, edest = expected(kind, dest, link, addr, size)
+            ret = kind == ref.INDIRECT and ref.is_return(hw1, hw2 or 0)
+            returns += ret
+            eflags, edest = expected(kind, dest, link, addr, size, ret)
             if gflags != eflags:
                 problem = 'flags %s, expected %s (%s)' % (gflags, eflags, kind)
             elif gdest != edest:
@@ -162,8 +165,8 @@ def main():
         elif args.verbose:
             print('ok   %s' % line)
 
-    print('%d encodings checked (%s), %d valid encodings not disassembled, %d errors' % (
-        len(encs), ', '.join('%s %d' % (k, v) for k, v in sorted(counts.items(), key=lambda x: str(x[0]))), undecoded, errors))
+    print('%d encodings checked (%s), %d of them returns, %d valid encodings not disassembled, %d errors' % (
+        len(encs), ', '.join('%s %d' % (k, v) for k, v in sorted(counts.items(), key=lambda x: str(x[0]))), returns, undecoded, errors))
     return 1 if errors else 0
 
 

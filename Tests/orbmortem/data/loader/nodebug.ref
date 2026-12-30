@@ -1,0 +1,195 @@
+S	08000000	a	LOCAL	_ZL6helperi	helper(int)
+S	0800000a	e	GLOBAL	_ZNK8geometry5Shape4areaEi	geometry::Shape::area(int) const
+S	08000018	4	GLOBAL	_ZNK8geometry5Shape5sidesEv	geometry::Shape::sides() const
+S	0800001c	8	GLOBAL	_ZN8geometry7measureEi	geometry::measure(int)
+S	08000024	18	GLOBAL	_ZN8geometry7measureERKNS_5ShapeE	geometry::measure(geometry::Shape const&)
+S	0800003c	1a	GLOBAL	_ZN8geometry7measureEii	geometry::measure(int, int)
+S	08000056	16	GLOBAL	first	first
+S	0800006c	e	WEAK	_ZNK8geometry5Shape9perimeterEi	geometry::Shape::perimeter(int) const
+S	0800007a	16	WEAK	_ZN8geometry6largerIiEET_S1_S1_	int geometry::larger<int>(int, int)
+S	08000090	16	WEAK	_ZN8geometry6largerIlEET_S1_S1_	long geometry::larger<long>(long, long)
+S	080000a6	e	LOCAL	_ZL6helperi	helper(int)
+S	080000b4	a	LOCAL	_ZN12_GLOBAL__N_16hiddenEi	(anonymous namespace)::hidden(int)
+S	080000be	36	GLOBAL	second	second
+S	080000f4	4	WEAK	_ZN8geometry5ShapeC1Ei	geometry::Shape::Shape(int)
+S	080000f4	4	WEAK	_ZN8geometry5ShapeC2Ei	geometry::Shape::Shape(int)
+S	080000f8	10	GLOBAL	sink	sink
+S	08000108	a	LOCAL	quiet	quiet
+S	08000112	a	GLOBAL	_ZN6hidden4workEi	hidden::work(int)
+S	0800011c	34	GLOBAL	main	main
+S	08000150	4	GLOBAL	bare_sized	bare_sized
+S	08000154	0	GLOBAL	bare_unsized	bare_unsized
+S	0800015a	4	GLOBAL	bare_alias	bare_alias
+S	0800015a	4	WEAK	bare_weak	bare_weak
+A	08000000	??	0
+A	08000002	??	0
+A	08000004	??	0
+A	08000006	??	0
+A	08000008	??	0
+A	0800000a	??	0
+A	0800000c	??	0
+A	0800000e	??	0
+A	08000010	??	0
+A	08000012	??	0
+A	08000014	??	0
+A	08000016	??	0
+A	08000018	??	0
+A	0800001a	??	0
+A	0800001c	??	0
+A	0800001e	??	0
+A	08000020	??	0
+A	08000022	??	0
+A	08000024	??	0
+A	08000026	??	0
+A	08000028	??	0
+A	0800002a	??	0
+A	0800002c	??	0
+A	0800002e	??	0
+A	08000030	??	0
+A	08000032	??	0
+A	08000034	??	0
+A	08000036	??	0
+A	08000038	??	0
+A	0800003a	??	0
+A	0800003c	??	0
+A	0800003e	??	0
+A	08000040	??	0
+A	08000042	??	0
+A	08000044	??	0
+A	08000046	??	0
+A	08000048	??	0
+A	0800004a	??	0
+A	0800004c	??	0
+A	0800004e	??	0
+A	08000050	??	0
+A	08000052	??	0
+A	08000054	??	0
+A	08000056	??	0
+A	08000058	??	0
+A	0800005a	??	0
+A	0800005c	??	0
+A	0800005e	??	0
+A	08000060	??	0
+A	08000062	??	0
+A	08000064	??	0
+A	08000066	??	0
+A	08000068	??	0
+A	0800006a	??	0
+A	0800006c	??	0
+A	0800006e	??	0
+A	08000070	??	0
+A	08000072	??	0
+A	08000074	??	0
+A	08000076	??	0
+A	08000078	??	0
+A	0800007a	??	0
+A	0800007c	??	0
+A	0800007e	??	0
+A	08000080	??	0
+A	08000082	??	0
+A	08000084	??	0
+A	08000086	??	0
+A	08000088	??	0
+A	0800008a	??	0
+A	0800008c	??	0
+A	0800008e	??	0
+A	08000090	??	0
+A	08000092	??	0
+A	08000094	??	0
+A	08000096	??	0
+A	08000098	??	0
+A	0800009a	??	0
+A	0800009c	??	0
+A	0800009e	??	0
+A	080000a0	??	0
+A	080000a2	??	0
+A	080000a4	??	0
+A	080000a6	??	0
+A	080000a8	??	0
+A	080000aa	??	0
+A	080000ac	??	0
+A	080000ae	??	0
+A	080000b0	??	0
+A	080000b2	??	0
+A	080000b4	??	0
+A	080000b6	??	0
+A	080000b8	??	0
+A	080000ba	??	0
+A	080000bc	??	0
+A	080000be	??	0
+A	080000c0	??	0
+A	080000c2	??	0
+A	080000c4	??	0
+A	080000c6	??	0
+A	080000c8	??	0
+A	080000ca	??	0
+A	080000cc	??	0
+A	080000ce	??	0
+A	080000d0	??	0
+A	080000d2	??	0
+A	080000d4	??	0
+A	080000d6	??	0
+A	080000d8	??	0
+A	080000da	??	0
+A	080000dc	??	0
+A	080000de	??	0
+A	080000e0	??	0
+A	080000e2	??	0
+A	080000e4	??	0
+A	080000e6	??	0
+A	080000e8	??	0
+A	080000ea	??	0
+A	080000ec	??	0
+A	080000ee	??	0
+A	080000f0	??	0
+A	080000f2	??	0
+A	080000f4	??	0
+A	080000f6	??	0
+A	080000f8	??	0
+A	080000fa	??	0
+A	080000fc	??	0
+A	080000fe	??	0
+A	08000100	??	0
+A	08000102	??	0
+A	08000104	??	0
+A	08000106	??	0
+A	08000108	??	0
+A	0800010a	??	0
+A	0800010c	??	0
+A	0800010e	??	0
+A	08000110	??	0
+A	08000112	??	0
+A	08000114	??	0
+A	08000116	??	0
+A	08000118	??	0
+A	0800011a	??	0
+A	0800011c	??	0
+A	0800011e	??	0
+A	08000120	??	0
+A	08000122	??	0
+A	08000124	??	0
+A	08000126	??	0
+A	08000128	??	0
+A	0800012a	??	0
+A	0800012c	??	0
+A	0800012e	??	0
+A	08000130	??	0
+A	08000132	??	0
+A	08000134	??	0
+A	08000136	??	0
+A	08000138	??	0
+A	0800013a	??	0
+A	0800013c	??	0
+A	0800013e	??	0
+A	08000140	??	0
+A	08000142	??	0
+A	08000144	??	0
+A	08000146	??	0
+A	08000148	??	0
+A	0800014a	??	0
+A	0800014c	??	0
+A	0800014e	??	0
+A	08000150	??	0
+A	08000152	??	0
+A	0800015a	??	0
+A	0800015c	??	0

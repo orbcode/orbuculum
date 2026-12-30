@@ -1,0 +1,195 @@
+S	08000000	a	LOCAL	_ZL6helperi	helper(int)
+S	0800000a	e	GLOBAL	_ZNK8geometry5Shape4areaEi	geometry::Shape::area(int) const
+S	08000018	4	GLOBAL	_ZNK8geometry5Shape5sidesEv	geometry::Shape::sides() const
+S	0800001c	8	GLOBAL	_ZN8geometry7measureEi	geometry::measure(int)
+S	08000024	18	GLOBAL	_ZN8geometry7measureERKNS_5ShapeE	geometry::measure(geometry::Shape const&)
+S	0800003c	1a	GLOBAL	_ZN8geometry7measureEii	geometry::measure(int, int)
+S	08000056	16	GLOBAL	first	first
+S	0800006c	e	WEAK	_ZNK8geometry5Shape9perimeterEi	geometry::Shape::perimeter(int) const
+S	0800007a	16	WEAK	_ZN8geometry6largerIiEET_S1_S1_	int geometry::larger<int>(int, int)
+S	08000090	16	WEAK	_ZN8geometry6largerIlEET_S1_S1_	long geometry::larger<long>(long, long)
+S	080000a6	e	LOCAL	_ZL6helperi	helper(int)
+S	080000b4	a	LOCAL	_ZN12_GLOBAL__N_16hiddenEi	(anonymous namespace)::hidden(int)
+S	080000be	36	GLOBAL	second	second
+S	080000f4	4	WEAK	_ZN8geometry5ShapeC1Ei	geometry::Shape::Shape(int)
+S	080000f4	4	WEAK	_ZN8geometry5ShapeC2Ei	geometry::Shape::Shape(int)
+S	080000f8	10	GLOBAL	sink	sink
+S	08000108	a	LOCAL	quiet	quiet
+S	08000112	a	GLOBAL	_ZN6hidden4workEi	hidden::work(int)
+S	0800011c	34	GLOBAL	main	main
+S	08000150	4	GLOBAL	bare_sized	bare_sized
+S	08000154	0	GLOBAL	bare_unsized	bare_unsized
+S	0800015a	4	GLOBAL	bare_alias	bare_alias
+S	0800015a	4	WEAK	bare_weak	bare_weak
+A	08000000	shapes.cpp	5
+A	08000002	shapes.cpp	6
+A	08000004	shapes.cpp	6
+A	08000006	shapes.cpp	6
+A	08000008	shapes.cpp	7
+A	0800000a	shapes.cpp	13
+A	0800000c	shapes.cpp	14
+A	0800000e	shapes.cpp	14
+A	08000010	shapes.cpp	14
+A	08000012	shapes.cpp	14
+A	08000014	shapes.cpp	14
+A	08000016	shapes.cpp	15
+A	08000018	shapes.cpp	20
+A	0800001a	shapes.cpp	20
+A	0800001c	shapes.cpp	23
+A	0800001e	shapes.cpp	24
+A	08000020	shapes.cpp	24
+A	08000022	shapes.cpp	25
+A	08000024	shapes.cpp	33
+A	08000026	shapes.cpp	33
+A	08000028	shapes.cpp	34
+A	0800002a	shapes.cpp	34
+A	0800002c	shapes.cpp	34
+A	0800002e	shapes.cpp	34
+A	08000030	shapes.cpp	34
+A	08000032	shapes.cpp	34
+A	08000034	shapes.cpp	34
+A	08000036	shapes.cpp	34
+A	08000038	shapes.cpp	35
+A	0800003a	shapes.cpp	35
+A	0800003c	shapes.cpp	28
+A	0800003e	shapes.cpp	28
+A	08000040	shapes.cpp	29
+A	08000042	shapes.cpp	29
+A	08000044	shapes.cpp	29
+A	08000046	shapes.cpp	29
+A	08000048	shapes.cpp	29
+A	0800004a	shapes.cpp	29
+A	0800004c	shapes.cpp	29
+A	0800004e	shapes.cpp	29
+A	08000050	shapes.cpp	29
+A	08000052	shapes.cpp	29
+A	08000054	shapes.cpp	30
+A	08000056	shapes.cpp	39
+A	08000058	shapes.cpp	39
+A	0800005a	shapes.cpp	40
+A	0800005c	shapes.cpp	40
+A	0800005e	shapes.cpp	40
+A	08000060	shapes.cpp	40
+A	08000062	shapes.cpp	40
+A	08000064	shapes.cpp	40
+A	08000066	shapes.cpp	40
+A	08000068	shapes.cpp	41
+A	0800006a	shapes.cpp	41
+A	0800006c	shapes.h	18
+A	0800006e	shapes.h	20
+A	08000070	shapes.h	20
+A	08000072	shapes.h	20
+A	08000074	shapes.h	20
+A	08000076	shapes.h	20
+A	08000078	shapes.h	21
+A	0800007a	shapes.h	27
+A	0800007c	shapes.h	27
+A	0800007e	shapes.h	27
+A	08000080	shapes.h	29
+A	08000082	shapes.h	29
+A	08000084	shapes.h	29
+A	08000086	shapes.h	30
+A	08000088	shapes.h	30
+A	0800008a	shapes.h	30
+A	0800008c	shapes.h	30
+A	0800008e	shapes.h	30
+A	08000090	shapes.h	27
+A	08000092	shapes.h	27
+A	08000094	shapes.h	27
+A	08000096	shapes.h	29
+A	08000098	shapes.h	29
+A	0800009a	shapes.h	29
+A	0800009c	shapes.h	30
+A	0800009e	shapes.h	30
+A	080000a0	shapes.h	30
+A	080000a2	shapes.h	30
+A	080000a4	shapes.h	30
+A	080000a6	more.cpp	5
+A	080000a8	more.cpp	6
+A	080000aa	more.cpp	6
+A	080000ac	more.cpp	6
+A	080000ae	more.cpp	7
+A	080000b0	more.cpp	7
+A	080000b2	more.cpp	7
+A	080000b4	more.cpp	12
+A	080000b6	more.cpp	13
+A	080000b8	more.cpp	13
+A	080000ba	more.cpp	14
+A	080000bc	more.cpp	14
+A	080000be	more.cpp	18
+A	080000c0	more.cpp	18
+A	080000c2	more.cpp	18
+A	080000c4	more.cpp	19
+A	080000c6	more.cpp	19
+A	080000c8	more.cpp	19
+A	080000ca	more.cpp	19
+A	080000cc	more.cpp	19
+A	080000ce	more.cpp	20
+A	080000d0	more.cpp	20
+A	080000d2	more.cpp	20
+A	080000d4	more.cpp	20
+A	080000d6	more.cpp	20
+A	080000d8	more.cpp	20
+A	080000da	more.cpp	20
+A	080000dc	more.cpp	20
+A	080000de	more.cpp	20
+A	080000e0	more.cpp	20
+A	080000e2	more.cpp	20
+A	080000e4	more.cpp	20
+A	080000e6	more.cpp	20
+A	080000e8	more.cpp	20
+A	080000ea	more.cpp	20
+A	080000ec	more.cpp	20
+A	080000ee	more.cpp	21
+A	080000f0	more.cpp	21
+A	080000f2	more.cpp	21
+A	080000f4	shapes.h	13
+A	080000f6	shapes.h	13
+A	080000f8	??	0
+A	080000fa	??	0
+A	080000fc	??	0
+A	080000fe	??	0
+A	08000100	??	0
+A	08000102	??	0
+A	08000104	??	0
+A	08000106	??	0
+A	08000108	plain.c	0
+A	0800010a	plain.c	0
+A	0800010c	plain.c	0
+A	0800010e	plain.c	0
+A	08000110	plain.c	0
+A	08000112	??	0
+A	08000114	??	0
+A	08000116	??	0
+A	08000118	??	0
+A	0800011a	??	0
+A	0800011c	??	0
+A	0800011e	??	0
+A	08000120	??	0
+A	08000122	??	0
+A	08000124	??	0
+A	08000126	??	0
+A	08000128	??	0
+A	0800012a	??	0
+A	0800012c	??	0
+A	0800012e	??	0
+A	08000130	??	0
+A	08000132	??	0
+A	08000134	??	0
+A	08000136	??	0
+A	08000138	??	0
+A	0800013a	??	0
+A	0800013c	??	0
+A	0800013e	??	0
+A	08000140	??	0
+A	08000142	??	0
+A	08000144	??	0
+A	08000146	??	0
+A	08000148	??	0
+A	0800014a	??	0
+A	0800014c	??	0
+A	0800014e	??	0
+A	08000150	??	0
+A	08000152	??	0
+A	0800015a	??	0
+A	0800015c	??	0

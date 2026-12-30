@@ -1,3 +1,16 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+
+/*
+ * Symbol recovery from elf file, without help from anything outside
+ * =================================================================
+ *
+ * Functions and source lines come from the DWARF debug information. Where that has nothing to say
+ * about a piece of code (no -g, or a library built without it) the functions come from the ELF symbol
+ * table instead, so there is always a name to be had if the image has one at all.
+ *
+ * Disassembly is in loadelf_disassemble.c, so that nothing here needs a disassembler library.
+ */
+
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,8 +28,55 @@
 
 #define DP_MAX_LINE_LEN (4095)
 #define IS_INFO (true)
+#define NO_OFFSET (~( Dwarf_Off )0)
 
 static char _print_buffer[DP_MAX_LINE_LEN];
+
+#ifdef HAVE_CXA_DEMANGLE
+    /* This is the demangler of the C++ runtime, which is the same one that the binutils use */
+    extern char *__cxa_demangle( const char *mangled, char *out, size_t *len, int *status );
+#endif
+
+/* A function as the ELF symbol table has it */
+struct elfFunc
+{
+    symbolMemaddr addr;                    /* Where it starts */
+    symbolMemaddr size;                    /* How long it is, or zero if the symbol table does not say */
+    symbolMemaddr limit;                   /* Last address of the section that it is in */
+    unsigned int  rank;                    /* Preference amongst several names for one address, lowest wins */
+    unsigned int  section;                 /* The section that it is in */
+    unsigned char type;                    /* What the symbol table says it is (STT_...) */
+    unsigned char bind;                    /* ...and who can see it (STB_...) */
+    char         *name;                    /* What it is called */
+};
+
+struct elfFuncs
+{
+    struct elfFunc *f;                     /* The functions, sorted by address and then rank */
+    unsigned int n;                        /* ...and how many of them there are */
+    unsigned int alloc;                    /* ...and how many there is room for */
+    symbolMemaddr addrMask;                /* The bits of the address of a function that are address */
+};
+
+/* A range of addresses, the last of which is one before high */
+struct addrRange
+{
+    Dwarf_Addr low;
+    Dwarf_Addr high;
+};
+
+/* What is known about the compilation unit that is being worked through */
+struct cuContext
+{
+    Dwarf_Debug dbg;
+    unsigned int filenameN;                /* Name of the file that the unit was compiled from */
+    unsigned int producerN;                /* What compiled it */
+    Dwarf_Unsigned lineVersion;            /* DWARF version of the line table of the unit */
+    char **srcfiles;                       /* Files named by the line table of the unit */
+    Dwarf_Signed nsrcfiles;                /* ...and how many of them there are */
+    const struct elfFuncs *ef;             /* Functions that the ELF symbol table has */
+    bool demangle;                         /* Are demangled names wanted? */
+};
 
 // ====================================================================================================
 // ====================================================================================================
@@ -128,55 +188,234 @@ static int _matchLine( const void *a, const void *b )
 }
 // ====================================================================================================
 
-static bool _readProg( struct symbol *p )
+static int _compareElfFunc( const void *a, const void *b )
+
+{
+    const struct elfFunc *fa = ( const struct elfFunc * )a;
+    const struct elfFunc *fb = ( const struct elfFunc * )b;
+
+    if ( fa->addr != fb->addr )
+    {
+        return ( fa->addr < fb->addr ) ? -1 : 1;
+    }
+
+    if ( fa->rank != fb->rank )
+    {
+        return ( fa->rank < fb->rank ) ? -1 : 1;
+    }
+
+    return 0;
+}
+
+// ====================================================================================================
+
+static int _compareElfLabel( const void *a, const void *b )
+
+/* Put labels into address order. Where there are several for the one address the best of them comes first, */
+/* and best is what objdump takes it to be, so that the name used for a place is the one that a disassembly */
+/* listing has for it. (These are the tests in compare_symbols in objdump.c of the binutils, in the order   */
+/* that they are made there.)                                                                               */
+
+{
+    const struct elfFunc *fa = ( const struct elfFunc * )a;
+    const struct elfFunc *fb = ( const struct elfFunc * )b;
+    const size_t la = strlen( fa->name );
+    const size_t lb = strlen( fb->name );
+    int ta, tb;
+
+    if ( fa->addr != fb->addr )
+    {
+        return ( fa->addr < fb->addr ) ? -1 : 1;
+    }
+
+    if ( fa->section != fb->section )
+    {
+        return ( fa->section < fb->section ) ? -1 : 1;
+    }
+
+#define LAST_IF(x,y) ta = ( x ); tb = ( y ); if ( ta != tb ) { return ta ? 1 : -1; }
+#define FIRST_IF(x,y) ta = ( x ); tb = ( y ); if ( ta != tb ) { return ta ? -1 : 1; }
+#define IS_FUNC(f) ( ( ( f )->type == STT_FUNC ) || ( ( f )->type == STT_ARM_TFUNC ) )
+#define IS_FILE(n,l) ( ( ( l ) > 2 ) && ( ( n )[( l ) - 2] == '.' ) && ( ( ( n )[( l ) - 1] == 'o' ) || ( ( n )[( l ) - 1] == 'a' ) ) )
+
+    /* Markers left by old compilers, and things that look like the names of files, say nothing useful */
+    LAST_IF( ( strstr( fa->name, "gnu_compiled" ) != NULL ) || ( strstr( fa->name, "gcc2_compiled" ) != NULL ),
+             ( strstr( fb->name, "gnu_compiled" ) != NULL ) || ( strstr( fb->name, "gcc2_compiled" ) != NULL ) );
+    LAST_IF( IS_FILE( fa->name, la ), IS_FILE( fb->name, lb ) );
+
+    /* Functions, then objects, then whatever the whole program can see, before the rest */
+    FIRST_IF( IS_FUNC( fa ), IS_FUNC( fb ) );
+    FIRST_IF( fa->type == STT_OBJECT, fb->type == STT_OBJECT );
+    LAST_IF( fa->bind == STB_LOCAL, fb->bind == STB_LOCAL );
+    FIRST_IF( fa->bind == STB_GLOBAL, fb->bind == STB_GLOBAL );
+
+    /* The larger of two, then one that does not look like the name of a section, then by the alphabet */
+    if ( fa->size != fb->size )
+    {
+        return ( fa->size > fb->size ) ? -1 : 1;
+    }
+
+    LAST_IF( fa->name[0] == '.', fb->name[0] == '.' );
+    return strcmp( fa->name, fb->name );
+}
+
+// ====================================================================================================
+
+static struct elfFunc *_addElfSymbol( struct elfFuncs *ef )
+
+/* Make room for one more symbol in a list of them, and return it */
+
+{
+    if ( ef->n == ef->alloc )
+    {
+        ef->alloc = ef->alloc ? ef->alloc * 2 : 256;
+        ef->f = ( struct elfFunc * )realloc( ef->f, sizeof( struct elfFunc ) * ef->alloc );
+
+        if ( !ef->f )
+        {
+            genericsExit( -1, "Memory allocation failure" EOL );
+        }
+    }
+
+    memset( &ef->f[ef->n], 0, sizeof( struct elfFunc ) );
+    return &ef->f[ef->n++];
+}
+
+// ====================================================================================================
+
+static bool _isSpecialSymbol( const char *name )
+
+/* Is this one of the symbols that mark out what kind of thing follows ($t, $d and so on) and are not names at all? */
+
+{
+    return ( ( name[0] == '$' ) && ( name[1] ) && ( strchr( "atdpbfmvx", name[1] ) ) && ( ( !name[2] ) || ( name[2] == '.' ) ) );
+}
+
+// ====================================================================================================
+
+static char *_demangle( const char *name )
+
+/* Return a malloced, demangled, version of name. NULL if it is not a mangled name, or there is no demangler. */
+
+{
+#ifdef HAVE_CXA_DEMANGLE
+    int status = -1;
+
+    if ( ( name ) && ( name[0] == '_' ) && ( name[1] == 'Z' ) )
+    {
+        char *d = __cxa_demangle( name, NULL, NULL, &status );
+
+        if ( ( status == 0 ) && ( d ) )
+        {
+            return d;
+        }
+
+        free( d );
+    }
+
+#endif
+    return NULL;
+}
+
+// ====================================================================================================
+
+static void _freeFunction( struct symbolFunctionStore *f )
+
+{
+    free( f->funcname );
+    free( f->manglename );
+    free( f->line );
+    free( f );
+}
+
+// ====================================================================================================
+
+static struct symbolFunctionStore *_addFunction( struct symbol *p, const char *name, const char *manglename, bool demangle,
+        symbolMemaddr low, symbolMemaddr high )
+
+/* Add a function to the table, which is left unsorted, and return it so that the rest can be filled in */
+
+{
+    struct symbolFunctionStore *f = ( struct symbolFunctionStore * )calloc( 1, sizeof( struct symbolFunctionStore ) );
+    p->func = ( struct symbolFunctionStore ** )realloc( p->func, sizeof( struct symbolFunctionStore * ) * ( p->nfunc + 1 ) );
+
+    if ( ( !f ) || ( !p->func ) )
+    {
+        genericsExit( -1, "Memory allocation failure" EOL );
+    }
+
+    p->func[p->nfunc++] = f;
+
+    f->funcname = demangle ? _demangle( manglename ) : NULL;
+
+    if ( !f->funcname )
+    {
+        f->funcname = strdup( name );
+    }
+
+    f->manglename = manglename ? strdup( manglename ) : NULL;
+    f->lowaddr    = low;
+    f->highaddr   = high;
+    return f;
+}
+
+// ====================================================================================================
+
+static bool _readElf( struct symbol *p, bool loadmem, struct elfFuncs *ef, struct elfFuncs *el )
+
+/* Collect what is wanted from the ELF itself; the contents of the program sections, if they were asked for, */
+/* the functions that the symbol table has and, if el is given, every label that it has in a code section.   */
 
 {
     Elf *e;
     Elf_Scn *scn = NULL;
     GElf_Shdr shdr;
+    GElf_Ehdr ehdr;
     size_t shstrndx;
     char *name;
+    bool retval = false;
 
     if ( elf_version( EV_CURRENT ) == EV_NONE )
     {
-        fprintf( stderr, "ELF library initialization failed : %s ", elf_errmsg ( -1 ) );
-        return p;
+        fprintf( stderr, "ELF library initialization failed : %s\n", elf_errmsg ( -1 ) );
+        return false;
     }
 
     if ( ( e = elf_begin( p->fd, ELF_C_READ, NULL ) ) == NULL )
     {
-        fprintf( stderr, "ELF Begin failed\n" );
         return false;
     }
 
-    if ( elf_getshdrstrndx( e, &shstrndx ) != 0 )
+    /* A file that is not an ELF, or not all there yet, is not worth a message; it may well be on its way */
+    if ( ( elf_kind( e ) != ELF_K_ELF ) || ( gelf_getehdr( e, &ehdr ) != &ehdr ) || ( elf_getshdrstrndx( e, &shstrndx ) != 0 ) )
     {
-        fprintf( stderr, "elf_getshdrstrndx failed: %s\n", elf_errmsg( -1 ) );
-        return false;
+        goto terminate;
     }
 
-    /* Read this into memory by iterating over sections */
+    /* Function symbols for Thumb code have bit 0 set. It is not part of the address. */
+    const symbolMemaddr addrMask = ef->addrMask = ( ehdr.e_machine == EM_ARM ) ? ~( ( symbolMemaddr )1 ) : ~( ( symbolMemaddr )0 );
+
+    /* Iterate over the sections */
     while ( ( scn = elf_nextscn( e, scn ) ) != NULL )
     {
-
         if ( gelf_getshdr( scn, &shdr ) != &shdr )
         {
             fprintf( stderr, "getshdr () failed : %s\n", elf_errmsg( -1 ) );
-            return false;
+            goto terminate;
         }
 
-        if ( ( name = elf_strptr ( e, shstrndx, shdr.sh_name ) ) == NULL )
-        {
-            fprintf( stderr, " elf_strptr () failed : %s\n", elf_errmsg ( -1 ) );
-            return false;
-        }
-
-        if ( ( shdr.sh_flags & SHF_ALLOC ) && ( shdr.sh_type == SHT_PROGBITS ) )
+        if ( ( loadmem ) && ( shdr.sh_flags & SHF_ALLOC ) && ( shdr.sh_type == SHT_PROGBITS ) )
         {
             Elf_Data *data = NULL;
 
+            if ( ( name = elf_strptr ( e, shstrndx, shdr.sh_name ) ) == NULL )
+            {
+                fprintf( stderr, " elf_strptr () failed : %s\n", elf_errmsg ( -1 ) );
+                goto terminate;
+            }
+
             /* This is program code or data; Allocate a new section */
-            if ( ( data = elf_rawdata ( scn, data ) ) != NULL )
+            if ( ( ( data = elf_rawdata ( scn, data ) ) != NULL ) && ( data->d_buf ) && ( data->d_size >= shdr.sh_size ) )
             {
                 p->mem = ( struct symbolMemoryStore * )realloc( p->mem, ( p->nsect_mem + 1 ) * sizeof( struct symbolMemoryStore ) );
                 struct symbolMemoryStore *n = p->mem + p->nsect_mem;
@@ -185,17 +424,161 @@ static bool _readProg( struct symbol *p )
                 n->start = shdr.sh_addr;
                 n->len   = shdr.sh_size;
                 n->name  = strdup( name );
-                n->data  = ( uint8_t * )malloc( n->len );
+                n->data  = ( uint8_t * )malloc( n->len ? n->len : 1 );
                 memmove( n->data, data->d_buf, n->len );
+            }
+        }
+
+        if ( ( shdr.sh_type == SHT_SYMTAB ) && ( shdr.sh_entsize ) )
+        {
+            Elf_Data *data = elf_getdata( scn, NULL );
+            size_t count = shdr.sh_size / shdr.sh_entsize;
+
+            for ( size_t i = 0; ( data ) && ( i < count ); i++ )
+            {
+                GElf_Sym sym;
+                GElf_Shdr inhdr;
+                Elf_Scn *in;
+                const char *sname;
+                struct elfFunc *n;
+
+                /* It has to be something that is actually in this image */
+                if ( ( gelf_getsym( data, i, &sym ) != &sym ) || ( sym.st_shndx == SHN_UNDEF ) || ( sym.st_shndx >= SHN_LORESERVE ) )
+                {
+                    continue;
+                }
+
+                const unsigned char type = GELF_ST_TYPE( sym.st_info );
+                const bool isFunction = ( type == STT_FUNC ) || ( ( ehdr.e_machine == EM_ARM ) && ( type == STT_ARM_TFUNC ) );
+
+                if ( ( !( in = elf_getscn( e, sym.st_shndx ) ) ) || ( gelf_getshdr( in, &inhdr ) != &inhdr ) ||
+                        ( !( inhdr.sh_flags & SHF_ALLOC ) ) || ( !inhdr.sh_size ) )
+                {
+                    continue;
+                }
+
+                if ( ( !( sname = elf_strptr( e, shdr.sh_link, sym.st_name ) ) ) || ( !*sname ) )
+                {
+                    continue;
+                }
+
+                const GElf_Addr addr = isFunction ? ( sym.st_value & ~( ( GElf_Addr )( ~addrMask ) ) ) : sym.st_value;
+                const GElf_Addr limit = inhdr.sh_addr + inhdr.sh_size - 1;
+
+                if ( ( addr < inhdr.sh_addr ) || ( addr > limit ) )
+                {
+                    continue;
+                }
+
+                /* Two lists are kept. Everything that could be the name of a place in the code goes into one, and */
+                /* that is only wanted if it was asked for. The functions go into the other.                       */
+                for ( int which = 0; which < 2; which++ )
+                {
+                    struct elfFuncs *list = which ? ef : el;
+
+                    if ( !list )
+                    {
+                        continue;
+                    }
+
+                    if ( list == el )
+                    {
+                        if ( ( !( inhdr.sh_flags & SHF_EXECINSTR ) ) || ( inhdr.sh_type == SHT_NOBITS ) || ( type == STT_SECTION ) ||
+                                ( type == STT_FILE ) || ( _isSpecialSymbol( sname ) ) )
+                        {
+                            continue;
+                        }
+                    }
+                    else if ( !isFunction )
+                    {
+                        continue;
+                    }
+
+                    n = _addElfSymbol( list );
+                    n->addr    = addr;
+                    n->limit   = limit;
+                    n->size    = ( sym.st_size > limit - addr + 1 ) ? limit - addr + 1 : sym.st_size;
+                    n->name    = strdup( sname );
+                    n->section = sym.st_shndx;
+                    n->type    = type;
+                    n->bind    = GELF_ST_BIND( sym.st_info );
+
+                    /* If there are several names for the same place then one that the whole program can see is the best */
+                    /* of them, and a weak one is the worst; that is most likely the default for something that is absent. */
+                    n->rank    = ( n->bind == STB_GLOBAL ) ? 0 : ( n->bind == STB_LOCAL ) ? 1 : 2;
+                }
             }
         }
     }
 
     /* Sort mem sections into order so it's straightforward to find matches */
-    qsort( p->mem, p->nsect_mem, sizeof( struct symbolMemoryStore ), _compareMem );
+    if ( p->nsect_mem )
+    {
+        qsort( p->mem, p->nsect_mem, sizeof( struct symbolMemoryStore ), _compareMem );
+    }
+
+    if ( ef->n )
+    {
+        qsort( ef->f, ef->n, sizeof( struct elfFunc ), _compareElfFunc );
+    }
+
+    if ( ( el ) && ( el->n ) )
+    {
+        qsort( el->f, el->n, sizeof( struct elfFunc ), _compareElfLabel );
+    }
+
     p->cachedSearchIndex = -1;
+    retval = true;
+
+terminate:
     elf_end( e );
-    return p;
+    return retval;
+}
+
+// ====================================================================================================
+
+static const struct elfFunc *_elfFunctionAt( const struct elfFuncs *ef, symbolMemaddr addr )
+
+/* Return the first of the functions that the ELF symbol table has starting at this address, or NULL. */
+/* If there are any more of them then they follow on from it.                                         */
+
+{
+    unsigned int lo = 0;
+    unsigned int hi = ef->n;
+
+    while ( lo < hi )
+    {
+        unsigned int mid = lo + ( hi - lo ) / 2;
+
+        if ( ef->f[mid].addr < addr )
+        {
+            lo = mid + 1;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+
+    return ( ( lo < ef->n ) && ( ef->f[lo].addr == addr ) ) ? &ef->f[lo] : NULL;
+}
+
+// ====================================================================================================
+
+static bool _elfHasFunction( const struct elfFuncs *ef, symbolMemaddr addr, const char *name, const char *manglename )
+
+/* Is there a function of this name at this address, according to the ELF symbol table? */
+
+{
+    for ( const struct elfFunc *f = _elfFunctionAt( ef, addr ); ( f ) && ( f < &ef->f[ef->n] ) && ( f->addr == addr ); f++ )
+    {
+        if ( ( ( name ) && ( !strcmp( f->name, name ) ) ) || ( ( manglename ) && ( !strcmp( f->name, manglename ) ) ) )
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // ====================================================================================================
@@ -260,7 +643,126 @@ terminate:
 
 // ====================================================================================================
 
-static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
+static bool _isAbsPath( const char *p );
+
+// ====================================================================================================
+
+static unsigned int _lineFilename( struct symbol *p, Dwarf_Debug dbg, Dwarf_Line_Context context, Dwarf_Line line, unsigned int **cache,
+                                   Dwarf_Unsigned *cacheLen )
+
+/* Get the name of the file that a row of the line table is for. The name is put together from the parts in the */
+/* header of the table in the same way that the binutils do it, so that it is spelt as objdump and addr2line    */
+/* spell it (with a compilation directory of . and a directory entry of . the answer really is ././file).       */
+/* There are only a few files and a lot of rows, so what has been worked out already is kept in the cache (as   */
+/* one more than the index of the name, so that zero can mean that it is not there yet).                        */
+
+{
+    Dwarf_Unsigned fileno = 0;
+    Dwarf_Unsigned dirno = 0;
+    const char *name = NULL;
+    const char *subdir = NULL;
+    const char *dir = NULL;
+    char *made = NULL;
+    char *whole;
+    unsigned int r;
+    Dwarf_Error err = NULL;
+
+    if ( ( DW_DLV_OK == dwarf_line_srcfileno( line, &fileno, 0 ) ) && ( fileno < *cacheLen ) && ( ( *cache )[fileno] ) )
+    {
+        return ( *cache )[fileno] - 1;
+    }
+
+    /* The library is given somewhere to put its complaints, because otherwise it makes them out loud */
+    if ( DW_DLV_OK != dwarf_srclines_files_data_b( context, ( Dwarf_Signed )fileno, &name, &dirno, NULL, NULL, NULL, &err ) )
+    {
+        dwarf_dealloc_error( dbg, err );
+        err = NULL;
+        name = NULL;
+    }
+    else
+    {
+        if ( ( name ) && ( !_isAbsPath( name ) ) )
+        {
+            /* An index that the table does not have gets refused, which covers the 'no directory' of the older versions */
+            if ( DW_DLV_OK != dwarf_srclines_include_dir_data( context, ( Dwarf_Signed )dirno, &subdir, &err ) )
+            {
+                dwarf_dealloc_error( dbg, err );
+                err = NULL;
+                subdir = NULL;
+            }
+
+            if ( ( !subdir ) || ( !_isAbsPath( subdir ) ) )
+            {
+                if ( DW_DLV_OK != dwarf_srclines_comp_dir( context, &dir, &err ) )
+                {
+                    dwarf_dealloc_error( dbg, err );
+                    err = NULL;
+                    dir = NULL;
+                }
+            }
+
+            if ( !dir )
+            {
+                dir = subdir;
+                subdir = NULL;
+            }
+
+            if ( dir )
+            {
+                made = ( char * )malloc( strlen( dir ) + ( subdir ? strlen( subdir ) : 0 ) + strlen( name ) + 3 );
+
+                if ( !made )
+                {
+                    genericsExit( -1, "Memory allocation failure" EOL );
+                }
+
+                sprintf( made, "%s/%s%s%s", dir, subdir ? subdir : "", subdir ? "/" : "", name );
+                name = made;
+            }
+        }
+    }
+
+    if ( !name )
+    {
+        /* The table would not say, so take what the library makes of it */
+        if ( DW_DLV_OK != dwarf_linesrc( line, &whole, 0 ) )
+        {
+            whole = "";
+        }
+
+        name = whole;
+    }
+
+    r = _findOrAddString( name, &p->stringTable[PT_FILENAME],  &p->tableLen[PT_FILENAME] );
+    free( made );
+
+    if ( fileno < 4096 )
+    {
+        if ( fileno >= *cacheLen )
+        {
+            *cache = ( unsigned int * )realloc( *cache, sizeof( unsigned int ) * ( fileno + 1 ) );
+
+            if ( !*cache )
+            {
+                genericsExit( -1, "Memory allocation failure" EOL );
+            }
+
+            memset( &( *cache )[*cacheLen], 0, sizeof( unsigned int ) * ( fileno + 1 - *cacheLen ) );
+            *cacheLen = fileno + 1;
+        }
+
+        ( *cache )[fileno] = r + 1;
+    }
+
+    return r;
+}
+
+// ====================================================================================================
+
+static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die, Dwarf_Addr zeroEnd )
+
+/* Collect the source lines of a compilation unit. zeroEnd is the address after the end of the function that the */
+/* unit has at address zero, or zero if it does not have one (most do not).                                     */
 
 
 {
@@ -270,28 +772,61 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
     Dwarf_Signed linecount;
     Dwarf_Small tc;
     Dwarf_Addr line_addr;
-    Dwarf_Addr tracked_addr;
     bool zero_start_dont_store;
-    char *file_name;
+    unsigned int *nameCache = NULL;
+    Dwarf_Unsigned nameCacheLen = 0;
     Dwarf_Unsigned line_num;
-    Dwarf_Bool begin;
-    Dwarf_Bool isset;
 
     /* Now, for each source line, pull it into the line storage */
     if ( DW_DLV_OK == dwarf_srclines_b( die, &version, &tc, &linecontext, 0 ) )
     {
         dwarf_srclines_from_linecontext( linecontext, &linebuf, &linecount, 0 );
-        tracked_addr = 0;
         zero_start_dont_store = false;
         int seqStart = p->nlines;
 
-        /* If a line address starts at zero, or is a direct continuation of a line that started at zero, then we dispose of it */
-        /* We consider any line that is within 16 bytes of the previous one to be a continuation, to allow for padding.        */
+        /* Lines that start at address zero are thrown away, below. If there really is code at zero then the lines */
+        /* for it are wanted, so find the run of lines that it is. That is the one that ends where the function   */
+        /* at zero ends or, if there is not one of those, the only one that goes on past there.                   */
+        int believed = -1;
+        int candidates = 0;
+        bool exact = false;
+
+        for ( int i = 0, first = 0; ( zeroEnd ) && ( i < linecount ); ++i )
+        {
+            Dwarf_Bool endseq = 0;
+            Dwarf_Addr firstAddr = 1;
+
+            dwarf_lineendsequence( linebuf[i], &endseq, 0 );
+
+            if ( endseq )
+            {
+                dwarf_lineaddr( linebuf[i], &line_addr, 0 );
+                dwarf_lineaddr( linebuf[first], &firstAddr, 0 );
+
+                if ( ( first < i ) && ( !firstAddr ) && ( line_addr >= zeroEnd ) && ( !exact ) )
+                {
+                    exact = ( line_addr == zeroEnd );
+                    believed = first;
+                    candidates++;
+                }
+
+                first = i + 1;
+            }
+        }
+
+        if ( ( !exact ) && ( candidates != 1 ) )
+        {
+            believed = -1;
+        }
+
+        int rowStart = 0;
+
+        /* The lines come in runs, each for a block of code and each finished off by an end of sequence row. A run  */
+        /* that starts at address zero is for code that the linker threw away, and all of it is disposed of, unless */
+        /* it is the one found above.                                                                               */
         for ( int i = 0; i < linecount; ++i )
         {
-            dwarf_line_is_addr_set( linebuf[i], &isset, 0 );
             dwarf_lineaddr( linebuf[i], &line_addr, 0 );
-            dwarf_linebeginstatement( linebuf[i], &begin, 0 );
 
             Dwarf_Bool endseq = 0;
             dwarf_lineendsequence( linebuf[i], &endseq, 0 );
@@ -302,33 +837,31 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
                 /* code before it. Storing them would steal the first line of whatever follows on in memory, but   */
                 /* they do tell us where the lines of this block stop. Without that the last line of a block       */
                 /* would appear to cover everything up to the start of the next block, however far.                */
+                /* A line that starts where the block stops covers nothing at all. If it were left in it would be */
+                /* taken for the first line of whatever follows on in memory.                                    */
+                while ( ( p->nlines > seqStart ) && ( p->line[p->nlines - 1]->lowaddr >= line_addr ) )
+                {
+                    free( p->line[--p->nlines] );
+                }
+
                 for ( int j = seqStart; j < p->nlines; j++ )
                 {
-                    if ( line_addr > p->line[j]->lowaddr )
-                    {
-                        p->line[j]->highaddr = line_addr - 1;
-                    }
+                    p->line[j]->highaddr = line_addr - 1;
                 }
 
                 seqStart = p->nlines;
-                tracked_addr = line_addr;
+                rowStart = i + 1;
                 continue;
             }
 
-            if ( ( isset ) && ( line_addr == 0 ) )
+            if ( i == rowStart )
             {
-                zero_start_dont_store = true;
+                zero_start_dont_store = ( ( !line_addr ) && ( rowStart != believed ) );
             }
 
-            if ( ( zero_start_dont_store && ( ( !begin ) || ( !line_addr ) || ( ( line_addr - tracked_addr ) < 16 ) ) ) )
+            if ( !zero_start_dont_store )
             {
-                zero_start_dont_store = true;
-            }
-            else
-            {
-                zero_start_dont_store = false;
                 dwarf_lineno( linebuf[i], &line_num, 0 );
-                dwarf_linesrc( linebuf[i], &file_name, 0 );
 
                 struct symbolLineStore *newLine;
 
@@ -348,27 +881,18 @@ static void _getSourceLines( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die )
                 newLine->startline = line_num;
                 newLine->lowaddr = line_addr;
                 newLine->isinline = true;
-                newLine->filename = _findOrAddString( file_name, &p->stringTable[PT_FILENAME],  &p->tableLen[PT_FILENAME] );
+                newLine->filename = _lineFilename( p, dbg, linecontext, linebuf[i], &nameCache, &nameCacheLen );
             }
-
-            tracked_addr = line_addr;
         }
 
+        free( nameCache );
         dwarf_srclines_dealloc_b( linecontext );
     }
 }
 
 // ====================================================================================================
 
-void  _dwarf_error( Dwarf_Error e, void *ptr )
-{
-    fprintf( stderr, "Reached error:%s\n", dwarf_errmsg( e ) );
-    exit( -1 );
-}
-
-// ====================================================================================================
-
-void _dwarf_print( void *p, const char *line )
+static void _dwarf_print( void *p, const char *line )
 
 {
     fprintf( stderr, "%s", line );
@@ -376,7 +900,203 @@ void _dwarf_print( void *p, const char *line )
 
 // ====================================================================================================
 
-static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die, int filenameN, int producerN, Dwarf_Addr cu_base_addr )
+static void _addRange( struct addrRange **r, unsigned int *n, Dwarf_Addr low, Dwarf_Addr high )
+
+{
+    if ( high > low )
+    {
+        *r = ( struct addrRange * )realloc( *r, sizeof( struct addrRange ) * ( *n + 1 ) );
+
+        if ( !*r )
+        {
+            genericsExit( -1, "Memory allocation failure" EOL );
+        }
+
+        ( *r )[*n].low = low;
+        ( *r )[*n].high = high;
+        ( *n )++;
+    }
+}
+
+// ====================================================================================================
+
+static unsigned int _dieRanges( Dwarf_Debug dbg, Dwarf_Die die, struct addrRange **ranges )
+
+/* Collect the address ranges of a die that is not all in one place (DW_AT_ranges). A function is like that */
+/* when the compiler has moved the parts of it that are rarely run out of the way. Returns how many there  */
+/* are, in a table that the caller is to free.                                                             */
+
+{
+    Dwarf_Attribute attr;
+    Dwarf_Half form = 0;
+    Dwarf_Half version = 0;
+    Dwarf_Half offsetSize = 0;
+    unsigned int n = 0;
+
+    *ranges = NULL;
+
+    if ( DW_DLV_OK != dwarf_attr( die, DW_AT_ranges, &attr, 0 ) )
+    {
+        return 0;
+    }
+
+    if ( ( DW_DLV_OK == dwarf_whatform( attr, &form, 0 ) ) && ( DW_DLV_OK == dwarf_get_version_of_die( die, &version, &offsetSize ) ) )
+    {
+        if ( version >= 5 )
+        {
+            /* These are in .debug_rnglists, and the library works out the addresses */
+            Dwarf_Unsigned ref = 0;
+            Dwarf_Off off = 0;
+            Dwarf_Rnglists_Head head;
+            Dwarf_Unsigned count = 0;
+            Dwarf_Unsigned setOffset = 0;
+            int res;
+
+            if ( form == DW_FORM_rnglistx )
+            {
+                res = dwarf_formudata( attr, &ref, 0 );
+            }
+            else
+            {
+                res = dwarf_global_formref( attr, &off, 0 );
+                ref = off;
+            }
+
+            if ( ( DW_DLV_OK == res ) && ( DW_DLV_OK == dwarf_rnglists_get_rle_head( attr, form, ref, &head, &count, &setOffset, 0 ) ) )
+            {
+                for ( Dwarf_Unsigned i = 0; i < count; i++ )
+                {
+                    unsigned int len = 0;
+                    unsigned int rle = 0;
+                    Dwarf_Unsigned raw1 = 0;
+                    Dwarf_Unsigned raw2 = 0;
+                    Dwarf_Unsigned cooked1 = 0;
+                    Dwarf_Unsigned cooked2 = 0;
+                    Dwarf_Bool unavailable = 0;
+
+                    if ( ( DW_DLV_OK != dwarf_get_rnglists_entry_fields_a( head, i, &len, &rle, &raw1, &raw2, &unavailable, &cooked1, &cooked2, 0 ) ) ||
+                            ( rle == DW_RLE_end_of_list ) )
+                    {
+                        break;
+                    }
+
+                    if ( ( rle != DW_RLE_base_address ) && ( rle != DW_RLE_base_addressx ) && ( !unavailable ) )
+                    {
+                        _addRange( ranges, &n, cooked1, cooked2 );
+                    }
+                }
+
+                dwarf_dealloc_rnglists_head( head );
+            }
+        }
+        else
+        {
+            /* These are in .debug_ranges, as offsets from a base that starts out as the start of the unit */
+            Dwarf_Off off = 0;
+            Dwarf_Off realOffset = 0;
+            Dwarf_Unsigned udata = 0;
+            Dwarf_Ranges *buf = NULL;
+            Dwarf_Signed count = 0;
+            Dwarf_Unsigned bytes = 0;
+            Dwarf_Bool known = 0;
+            Dwarf_Bool present = 0;
+            Dwarf_Unsigned base = 0;
+            Dwarf_Unsigned cuOffset = 0;
+
+            dwarf_get_ranges_baseaddress( dbg, die, &known, &base, &present, &cuOffset, 0 );
+
+            if ( !known )
+            {
+                base = 0;
+            }
+
+            if ( DW_DLV_OK != dwarf_global_formref( attr, &off, 0 ) )
+            {
+                /* DWARF3 has the offset as a plain number */
+                off = ( DW_DLV_OK == dwarf_formudata( attr, &udata, 0 ) ) ? udata : NO_OFFSET;
+            }
+
+            if ( ( off != NO_OFFSET ) && ( DW_DLV_OK == dwarf_get_ranges_b( dbg, off, die, &realOffset, &buf, &count, &bytes, 0 ) ) )
+            {
+                for ( Dwarf_Signed i = 0; i < count; i++ )
+                {
+                    if ( buf[i].dwr_type == DW_RANGES_ENTRY )
+                    {
+                        _addRange( ranges, &n, base + buf[i].dwr_addr1, base + buf[i].dwr_addr2 );
+                    }
+                    else if ( buf[i].dwr_type == DW_RANGES_ADDRESS_SELECTION )
+                    {
+                        base = buf[i].dwr_addr2;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                dwarf_dealloc_ranges( dbg, buf, count );
+            }
+        }
+    }
+
+    dwarf_dealloc_attribute( attr );
+    return n;
+}
+
+// ====================================================================================================
+
+static bool _dieNumber( Dwarf_Die die, Dwarf_Half attrTag, Dwarf_Unsigned *value )
+
+/* Get an attribute of a die that is a plain number, if it has it */
+
+{
+    Dwarf_Attribute attr;
+    bool retval = false;
+
+    if ( DW_DLV_OK == dwarf_attr( die, attrTag, &attr, 0 ) )
+    {
+        retval = ( DW_DLV_OK == dwarf_formudata( attr, value, 0 ) );
+        dwarf_dealloc_attribute( attr );
+    }
+
+    return retval;
+}
+
+// ====================================================================================================
+
+static bool _dieReference( Dwarf_Debug dbg, Dwarf_Die die, Dwarf_Half attrTag, Dwarf_Die *referenced, bool *otherUnit )
+
+/* Follow an attribute of a die that refers to another die, if it has it. A reference to somewhere outside */
+/* of the compilation unit is flagged, because numbered things (files) in there are numbered differently.  */
+
+{
+    Dwarf_Attribute attr;
+    Dwarf_Off offset;
+    Dwarf_Half form = 0;
+    bool retval = false;
+
+    if ( DW_DLV_OK == dwarf_attr( die, attrTag, &attr, 0 ) )
+    {
+        if ( ( DW_DLV_OK == dwarf_global_formref( attr, &offset, 0 ) ) &&
+                ( DW_DLV_OK == dwarf_offdie_b( dbg, offset, IS_INFO, referenced, 0 ) ) )
+        {
+            retval = true;
+
+            if ( ( DW_DLV_OK == dwarf_whatform( attr, &form, 0 ) ) && ( form == DW_FORM_ref_addr ) )
+            {
+                *otherUnit = true;
+            }
+        }
+
+        dwarf_dealloc_attribute( attr );
+    }
+
+    return retval;
+}
+
+// ====================================================================================================
+
+static void _processFunctionDie( struct symbol *p, const struct cuContext *c, Dwarf_Die die )
 
 {
     char *name = NULL;
@@ -386,45 +1106,22 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
     enum Dwarf_Form_Class formclass = DW_FORM_CLASS_UNKNOWN;
 
     Dwarf_Attribute attr_data;
-    Dwarf_Half attr_tag;
     bool isinline = false;
-    struct symbolFunctionStore *newFunc;
+    bool otherUnit = false;
 
-    Dwarf_Off specification_offset;
-    Dwarf_Die specification_die;
+    Dwarf_Die specification_die = die;
     Dwarf_Die abstract_origin_die = NULL;
+    Dwarf_Die found = NULL;
+
+    struct addrRange single;
+    struct addrRange *ranges = NULL;
+    unsigned int nranges = 0;
 
     /* See if this is an out of line instance of an inline function, the details are with its origin if so */
-    attr_tag = DW_AT_abstract_origin;
-
-    if ( DW_DLV_OK == dwarf_attr( die, attr_tag, &attr_data, 0 ) )
+    if ( _dieReference( c->dbg, die, DW_AT_abstract_origin, &abstract_origin_die, &otherUnit ) )
     {
-        Dwarf_Off abstract_origin_offset;
-
-        if ( ( DW_DLV_OK == dwarf_global_formref( attr_data, &abstract_origin_offset, 0 ) ) &&
-                ( DW_DLV_OK == dwarf_offdie_b( dbg, abstract_origin_offset, IS_INFO, &abstract_origin_die, 0 ) ) )
-        {
-            isinline = true;
-        }
-        else
-        {
-            abstract_origin_die = NULL;
-        }
+        isinline = true;
     }
-
-    dwarf_highpc_b ( die, &h, 0, &formclass, 0 );
-    dwarf_lowpc ( die, &l, 0 );
-
-    if ( formclass == DW_FORM_CLASS_CONSTANT )
-    {
-        h += l;
-    }
-
-    /* Functions from assembly source can carry the Thumb bit in their address. It is not part of the address. */
-    l &= ~( ( Dwarf_Addr )1 );
-    h &= ~( ( Dwarf_Addr )1 );
-
-    specification_die = die;
 
     /* Get the possibly mangled linkage name if it exists */
     if ( DW_DLV_OK == dwarf_attr( die, DW_AT_linkage_name, &attr_data, 0 ) )
@@ -448,71 +1145,117 @@ static void _processFunctionDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die di
         }
     }
 
-    if ( !name )
+    /* The declaration that this is the definition of, if it was declared somewhere else (in a class, say) */
+    if ( _dieReference( c->dbg, specification_die, DW_AT_specification, &found, &otherUnit ) )
     {
-        /* Name will be hidden in a specification reference */
-        Dwarf_Die from = specification_die;
-        attr_tag = DW_AT_specification;
-
-        if ( dwarf_attr( from, attr_tag, &attr_data, 0 ) == DW_DLV_OK )
+        if ( ( !name ) && ( DW_DLV_OK != dwarf_diename( found, &name, 0 ) ) )
         {
-            if ( ( DW_DLV_OK == dwarf_global_formref( attr_data, &specification_offset, 0 ) ) &&
-                    ( DW_DLV_OK == dwarf_offdie_b( dbg, specification_offset, IS_INFO, &specification_die, 0 ) ) )
-            {
-                if ( DW_DLV_OK != dwarf_diename( specification_die, &name, 0 ) )
-                {
-                    name = NULL;
-                }
-            }
-            else
-            {
-                specification_die = from;
-            }
+            name = NULL;
         }
+
+        if ( ( !manglename ) && ( DW_DLV_OK == dwarf_attr( found, DW_AT_linkage_name, &attr_data, 0 ) ) )
+        {
+            dwarf_formstring( attr_data, &manglename, 0 );
+        }
+
+        specification_die = found;
     }
 
-    if ( name && l && h )
+    if ( !name )
     {
-        p->func = ( struct symbolFunctionStore ** )realloc( p->func, sizeof( struct symbolFunctionStore * ) * ( p->nfunc + 1 ) );
-        newFunc = p->func[p->nfunc] = ( struct symbolFunctionStore * )calloc( 1, sizeof( struct symbolFunctionStore ) );
-        newFunc->isinline = isinline;
-        p->nfunc++;
+        return;
+    }
 
-        newFunc->funcname  = strdup( name );
-        newFunc->producer  = producerN;
-        newFunc->filename  = filenameN;
-        newFunc->lowaddr   = l;
-        newFunc->highaddr  = h - 1;
-
-        if ( manglename )
+    /* Find where it is. That is either one block of memory, or a number of them. */
+    if ( ( DW_DLV_OK == dwarf_lowpc ( die, &l, 0 ) ) && ( DW_DLV_OK == dwarf_highpc_b ( die, &h, 0, &formclass, 0 ) ) )
+    {
+        if ( formclass == DW_FORM_CLASS_CONSTANT )
         {
-            newFunc->manglename = strdup( manglename );
+            h += l;
         }
 
-        /* Collect start of function line and column */
-        attr_tag = DW_AT_decl_line;
+        single.low = l;
+        single.high = h;
+        ranges = &single;
+        nranges = 1;
+    }
+    else
+    {
+        nranges = _dieRanges( c->dbg, die, &ranges );
+    }
 
-        if ( dwarf_attr( specification_die, attr_tag, &attr_data, 0 ) == DW_DLV_OK )
+    for ( unsigned int i = 0; i < nranges; i++ )
+    {
+        struct symbolFunctionStore *newFunc;
+        Dwarf_Unsigned no;
+
+        /* Functions from assembly source can carry the Thumb bit in their address. It is not part of the address. */
+        l = ranges[i].low & c->ef->addrMask;
+        h = ranges[i].high & c->ef->addrMask;
+
+        /* Something that the linker threw away is left with a start address of zero, which is why zero is not  */
+        /* believed. There are targets with code at zero though, so it is believed if the symbol table has the */
+        /* same function there. (Functions that are thrown away do not get to be in the symbol table.)         */
+        if ( ( h <= l ) || ( ( !l ) && ( !_elfHasFunction( c->ef, 0, name, manglename ) ) ) )
         {
-            Dwarf_Unsigned no;
-            dwarf_formudata( attr_data, &no, 0 );
+            continue;
+        }
+
+        /* A function that only one file can see has no linkage name in the debug information. The symbol table */
+        /* has one for it all the same, which is where the full name of it comes from.                         */
+        const char *linkname = manglename;
+
+        for ( const struct elfFunc *f = ( ( c->demangle ) && ( !linkname ) ) ? _elfFunctionAt( c->ef, l ) : NULL;
+                ( f ) && ( f < &c->ef->f[c->ef->n] ) && ( f->addr == l ) && ( !linkname ); f++ )
+        {
+            /* It has to be a name for this very function, and it is if the plain name is spelt out in it */
+            if ( ( f->name[0] == '_' ) && ( f->name[1] == 'Z' ) && ( strstr( f->name, name ) ) )
+            {
+                linkname = f->name;
+            }
+        }
+
+        newFunc = _addFunction( p, name, linkname, c->demangle, l, h - 1 );
+        newFunc->isinline  = isinline;
+        newFunc->producer  = c->producerN;
+        newFunc->filename  = c->filenameN;
+
+        /* Collect the file, line and column that the function starts at. These are with the definition if it has */
+        /* them, and otherwise with whatever it is the definition of. The file is the one that the function is   */
+        /* written in, which is not the one that was compiled if it came from a header.                         */
+        if ( ( _dieNumber( die, DW_AT_decl_file, &no ) ) || ( ( !otherUnit ) && ( _dieNumber( specification_die, DW_AT_decl_file, &no ) ) ) )
+        {
+            /* Files are numbered from one in a line table up to DWARF4, with zero meaning that there is not one. */
+            /* From DWARF5 the number is used as it is. (It is the version of the line table that matters. That   */
+            /* is not always the version of the unit it belongs to.)                                              */
+            Dwarf_Signed index = ( c->lineVersion >= 5 ) ? ( Dwarf_Signed )no : ( Dwarf_Signed )no - 1;
+
+            if ( ( index >= 0 ) && ( index < c->nsrcfiles ) )
+            {
+                newFunc->filename = _findOrAddString( c->srcfiles[index], &p->stringTable[PT_FILENAME], &p->tableLen[PT_FILENAME] );
+            }
+        }
+
+        if ( ( _dieNumber( die, DW_AT_decl_line, &no ) ) || ( _dieNumber( specification_die, DW_AT_decl_line, &no ) ) )
+        {
             newFunc->startline = no;
         }
 
-        attr_tag = DW_AT_decl_column;
-
-        if ( dwarf_attr( specification_die, attr_tag, &attr_data, 0 ) == DW_DLV_OK )
+        if ( ( _dieNumber( die, DW_AT_decl_column, &no ) ) || ( _dieNumber( specification_die, DW_AT_decl_column, &no ) ) )
         {
-            Dwarf_Unsigned no;
-            dwarf_formudata( attr_data, &no, 0 );
             newFunc->startcol = no;
         }
+    }
+
+    if ( ranges != &single )
+    {
+        free( ranges );
     }
 }
 
 // ====================================================================================================
 
-static void _processDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die, int level, int filenameN, int producerN, Dwarf_Addr cu_base_addr )
+static void _processDie( struct symbol *p, const struct cuContext *c, Dwarf_Die die )
 
 {
     /* Walk the whole of the tree from die downwards. The die itself, its siblings and all of their children */
@@ -531,24 +1274,24 @@ static void _processDie( struct symbol *p, Dwarf_Debug dbg, Dwarf_Die die, int l
             /* range of the function they were inlined into, and an address can only be reported as one function.   */
             if ( tag == DW_TAG_subprogram )
             {
-                _processFunctionDie( p, dbg, cur, filenameN, producerN, cu_base_addr );
+                _processFunctionDie( p, c, cur );
             }
         }
 
         if ( DW_DLV_OK == dwarf_child( cur, &child, 0 ) )
         {
-            _processDie( p, dbg, child, level + 1, filenameN, producerN, cu_base_addr );
-            dwarf_dealloc( dbg, child, DW_DLA_DIE );
+            _processDie( p, c, child );
+            dwarf_dealloc( c->dbg, child, DW_DLA_DIE );
         }
 
-        if ( DW_DLV_OK != dwarf_siblingof_b( dbg, cur, IS_INFO, &next, 0 ) )
+        if ( DW_DLV_OK != dwarf_siblingof_b( c->dbg, cur, IS_INFO, &next, 0 ) )
         {
             next = NULL;
         }
 
         if ( cur != die )
         {
-            dwarf_dealloc( dbg, cur, DW_DLA_DIE );
+            dwarf_dealloc( c->dbg, cur, DW_DLA_DIE );
         }
 
         cur = next;
@@ -588,35 +1331,29 @@ static char *_joinPaths( const char *p1, const char *p2 )
 
 // ====================================================================================================
 
-static bool _readLines( struct symbol *p )
+static void _readDwarf( struct symbol *p, const struct elfFuncs *ef, bool demangle )
+
+/* Collect the functions and lines that the debug information has. There may not be any, which is not an error. */
+
 {
     Dwarf_Debug dbg;
     Dwarf_Error err;
     Dwarf_Unsigned cu_header_length = 0;
     Dwarf_Half     version_stamp = 0;
     Dwarf_Off      abbrev_offset = 0;
-    Dwarf_Addr     cu_low_addr;
     Dwarf_Half     address_size = 0;
     Dwarf_Unsigned next_cu_header = 0;
     Dwarf_Die      cu_die = NULL;
 
-    bool retval = false;
     Dwarf_Half dw_length_size = 0;
     Dwarf_Half dw_extension_size = 0;
     Dwarf_Sig8 dw_type_signature;
     Dwarf_Unsigned dw_typeoffset = 0;
     Dwarf_Half dw_header_cu_type = DW_UT_compile;
 
-    char *name;
-    char *producer;
-    char *compdir;
-
-    unsigned int filenameN;
-    unsigned int producerN;
-
     if ( 0 != dwarf_init_b( p->fd, DW_GROUPNUMBER_ANY, NULL, NULL, &dbg, &err ) )
     {
-        return false;
+        return;
     }
 
     struct Dwarf_Printf_Callback_Info_s print_setup =
@@ -632,16 +1369,13 @@ static bool _readLines( struct symbol *p )
 
     dwarf_register_printf_callback( dbg, &print_setup );
 
-    /* Add an empty string to each string table, so the 0th element is the empty string in all cases */
-    for ( enum symbolTables pt = 0; pt < PT_NUMTABLES; pt++ )
-    {
-        _findOrAddString( "", &p->stringTable[pt],  &p->tableLen[pt] );
-    }
-
-    /* 1: Collect the functions and lines */
-    /* ---------------------------------- */
     while ( true )
     {
+        char *name = NULL;
+        char *producer = NULL;
+        char *compdir = NULL;
+        struct cuContext c = { .dbg = dbg, .ef = ef, .demangle = demangle };
+
         memset( &dw_type_signature, 0, sizeof( dw_type_signature ) );
 
         if ( DW_DLV_OK != dwarf_next_cu_header_d( dbg, true, &cu_header_length,
@@ -652,36 +1386,272 @@ static bool _readLines( struct symbol *p )
             break;
         }
 
-        dwarf_siblingof_b( dbg, NULL, IS_INFO, &cu_die, 0 );
+        if ( DW_DLV_OK != dwarf_siblingof_b( dbg, NULL, IS_INFO, &cu_die, 0 ) )
+        {
+            continue;
+        }
 
-        dwarf_diename( cu_die, &name, 0 );
-        dwarf_die_text( cu_die, DW_AT_producer, &producer, 0 );
-        dwarf_die_text( cu_die, DW_AT_comp_dir, &compdir, 0 );
+        if ( DW_DLV_OK != dwarf_diename( cu_die, &name, 0 ) )
+        {
+            name = NULL;
+        }
+
+        if ( DW_DLV_OK != dwarf_die_text( cu_die, DW_AT_producer, &producer, 0 ) )
+        {
+            producer = NULL;
+        }
+
+        if ( DW_DLV_OK != dwarf_die_text( cu_die, DW_AT_comp_dir, &compdir, 0 ) )
+        {
+            compdir = NULL;
+        }
 
         /* Need to construct the fully qualified filename from the directory + filename */
-        char *s = _joinPaths( compdir, name );
-        filenameN  = _findOrAddString( s, &p->stringTable[PT_FILENAME],  &p->tableLen[PT_FILENAME] );
+        char *s = compdir ? _joinPaths( compdir, name ? name : "" ) : strdup( name ? name : "" );
+        c.filenameN = _findOrAddString( s, &p->stringTable[PT_FILENAME],  &p->tableLen[PT_FILENAME] );
         free( s );
-        producerN =  _findOrAddString( producer, &p->stringTable[PT_PRODUCER],  &p->tableLen[PT_PRODUCER] );
+        c.producerN = _findOrAddString( producer ? producer : "", &p->stringTable[PT_PRODUCER],  &p->tableLen[PT_PRODUCER] );
+
+        /* The files that the functions of this unit can say they were written in, and how those are numbered */
+        Dwarf_Small tableCount;
+        Dwarf_Line_Context lineContext;
+
+        if ( DW_DLV_OK == dwarf_srclines_b( cu_die, &c.lineVersion, &tableCount, &lineContext, 0 ) )
+        {
+            dwarf_srclines_dealloc_b( lineContext );
+
+            if ( DW_DLV_OK != dwarf_srcfiles( cu_die, &c.srcfiles, &c.nsrcfiles, 0 ) )
+            {
+                c.srcfiles = NULL;
+                c.nsrcfiles = 0;
+            }
+        }
 
         /* Kickoff the process for the DIE and its children to get the functions in this cu */
+        const unsigned int had = p->nfunc;
+        Dwarf_Addr zeroEnd = 0;
 
-        dwarf_lowpc( cu_die, &cu_low_addr, 0 );
-        _processDie( p, dbg, cu_die, 0, filenameN, producerN, cu_low_addr );
+        _processDie( p, &c, cu_die );
 
-        /* ...and the source lines */
-        _getSourceLines( p, dbg, cu_die );
+        /* ...and the source lines. These need to know about any function that there is at address zero. */
+        for ( unsigned int i = had; i < p->nfunc; i++ )
+        {
+            if ( !p->func[i]->lowaddr )
+            {
+                zeroEnd = ( Dwarf_Addr )p->func[i]->highaddr + 1;
+            }
+        }
+
+        _getSourceLines( p, dbg, cu_die, zeroEnd );
+
+        for ( Dwarf_Signed i = 0; i < c.nsrcfiles; i++ )
+        {
+            dwarf_dealloc( dbg, c.srcfiles[i], DW_DLA_STRING );
+        }
+
+        if ( c.srcfiles )
+        {
+            dwarf_dealloc( dbg, c.srcfiles, DW_DLA_LIST );
+        }
 
         dwarf_dealloc( dbg, cu_die, DW_DLA_DIE );
     }
 
-    if ( p->nlines && p->nfunc )
+    dwarf_finish( dbg );
+}
+
+// ====================================================================================================
+
+static void _tidyFunctions( struct symbol *p )
+
+/* Put the functions into address order with no two of them covering the same address, which is what the */
+/* search for a function relies on.                                                                      */
+
+{
+    unsigned int kept = 0;
+
+    if ( !p->nfunc )
     {
-        /* 2: We have the lines and functions. Clean them up and interlink them so they're useful to applications */
-        /* ------------------------------------------------------------------------------------------------------ */
-        /* Sort tables into address order, just in case they're not ... no gaurantees from the DWARF */
+        return;
+    }
+
+    qsort( p->func, p->nfunc, sizeof( struct symbolFunctionStore * ), _compareFunc );
+
+    for ( unsigned int i = 0; i < p->nfunc; i++ )
+    {
+        struct symbolFunctionStore *f = p->func[i];
+        struct symbolFunctionStore *prev = kept ? p->func[kept - 1] : NULL;
+
+        if ( ( prev ) && ( f->lowaddr == prev->lowaddr ) )
+        {
+            /* Two functions in the same place; identical ones that the linker folded together, most likely */
+            _freeFunction( f );
+            continue;
+        }
+
+        if ( ( prev ) && ( f->lowaddr <= prev->highaddr ) )
+        {
+            prev->highaddr = f->lowaddr - 1;
+        }
+
+        p->func[kept++] = f;
+    }
+
+    p->nfunc = kept;
+}
+
+// ====================================================================================================
+
+static symbolMemaddr _nextFunctionStart( struct symbol *p, unsigned int n, symbolMemaddr addr, symbolMemaddr otherwise )
+
+/* Find where the first of the first n functions that starts after addr does so, or return otherwise if there is not one */
+
+{
+    unsigned int lo = 0;
+    unsigned int hi = n;
+
+    while ( lo < hi )
+    {
+        unsigned int mid = lo + ( hi - lo ) / 2;
+
+        if ( p->func[mid]->lowaddr > addr )
+        {
+            hi = mid;
+        }
+        else
+        {
+            lo = mid + 1;
+        }
+    }
+
+    return ( lo < n ) ? p->func[lo]->lowaddr : otherwise;
+}
+
+// ====================================================================================================
+
+static void _addElfFunctions( struct symbol *p, const struct elfFuncs *ef, bool demangle )
+
+/* Fill in, from the ELF symbol table, the functions that the debug information did not have. Nothing that */
+/* the debug information did have is changed; these only go into the gaps. Functions that the symbol table */
+/* has a size for are believed before the ones that it has no size for, which run as far as whatever is    */
+/* next.                                                                                                   */
+
+{
+    for ( unsigned int pass = 0; pass < 2; pass++ )
+    {
+        const unsigned int had = p->nfunc;
+        bool any = false;
+        symbolMemaddr lastHigh = 0;
+
+        for ( unsigned int i = 0; i < ef->n; i++ )
+        {
+            const struct elfFunc *c = &ef->f[i];
+            struct symbolFunctionStore *f;
+            symbolMemaddr high;
+
+            if ( ( ( pass == 0 ) != ( c->size != 0 ) ) || ( ( any ) && ( c->addr <= lastHigh ) ) )
+            {
+                continue;
+            }
+
+            /* Is it already known about? (Only the functions that were there at the start of the pass are searched) */
+            if ( ( had ) && ( bsearch( &c->addr, p->func, had, sizeof( struct symbolFunctionStore * ), _matchFunc ) ) )
+            {
+                continue;
+            }
+
+            if ( c->size )
+            {
+                high = c->addr + c->size - 1;
+            }
+            else
+            {
+                /* No size, so it goes on until the next function symbol, or the end of the section */
+                unsigned int j = i + 1;
+
+                while ( ( j < ef->n ) && ( ef->f[j].addr == c->addr ) )
+                {
+                    j++;
+                }
+
+                high = ( ( j < ef->n ) && ( ef->f[j].addr - 1 < c->limit ) ) ? ef->f[j].addr - 1 : c->limit;
+            }
+
+            /* Whatever it is, it stops where something that is already known starts */
+            const symbolMemaddr next = _nextFunctionStart( p, had, c->addr, 0 );
+
+            if ( ( next > c->addr ) && ( next - 1 < high ) )
+            {
+                high = next - 1;
+            }
+
+            f = _addFunction( p, c->name, ( ( c->name[0] == '_' ) && ( c->name[1] == 'Z' ) ) ? c->name : NULL, demangle, c->addr, high );
+            f->fromElf = true;
+            lastHigh = high;
+            any = true;
+        }
+
+        if ( any )
+        {
+            qsort( p->func, p->nfunc, sizeof( struct symbolFunctionStore * ), _compareFunc );
+        }
+    }
+}
+
+// ====================================================================================================
+
+static void _useLabels( struct symbol *p, const struct elfFuncs *el, bool demangle )
+
+/* Make the functions be what the labels in the code say they are, which is what a disassembly listing shows; */
+/* everything from a label up to the next one, or the end of the section, goes by the name of that label.     */
+
+{
+    while ( p->nfunc )
+    {
+        _freeFunction( p->func[--p->nfunc] );
+    }
+
+    for ( unsigned int i = 0; i < el->n; )
+    {
+        const struct elfFunc *c = &el->f[i];
+        struct symbolFunctionStore *f;
+        symbolMemaddr high = c->limit;
+
+        /* Step over any other names for the same place, the first of them is the one to use */
+        for ( i++; ( i < el->n ) && ( el->f[i].addr == c->addr ); i++ ) {};
+
+        if ( ( i < el->n ) && ( el->f[i].addr - 1 < high ) )
+        {
+            high = el->f[i].addr - 1;
+        }
+
+        f = _addFunction( p, c->name, ( ( c->name[0] == '_' ) && ( c->name[1] == 'Z' ) ) ? c->name : NULL, demangle, c->addr, high );
+        f->fromElf = true;
+    }
+}
+
+// ====================================================================================================
+
+static bool _buildTables( struct symbol *p, const struct elfFuncs *ef, const struct elfFuncs *el, bool demangle )
+
+/* We have the lines and functions. Clean them up and interlink them so they're useful to applications */
+
+{
+    if ( el )
+    {
+        _useLabels( p, el, demangle );
+        _tidyFunctions( p );
+    }
+    else
+    {
+        _tidyFunctions( p );
+        _addElfFunctions( p, ef, demangle );
+    }
+
+    if ( p->nlines )
+    {
+        /* Sort into address order, just in case they're not ... no gaurantees from the DWARF */
         qsort( p->line, p->nlines, sizeof( struct symbolLineStore * ), _compareLineMem );
-        qsort( p->func, p->nfunc, sizeof( struct symbolFunctionStore * ), _compareFunc );
 
         /* Combine addresses in the lines table which have the same memory location...those aren't too useful for us      */
         int nlines = 0;
@@ -769,34 +1739,24 @@ static bool _readLines( struct symbol *p )
         p->line = nls;
         p->nlines = nlines;
 
-        if ( !p->nlines )
+        /* Allocate lines to functions ... these will be in address order 'cos the lines already are */
+        for ( int i = 0; i < p->nlines; i++ )
         {
-            fprintf( stderr, "No lines found in file\n" );
-        }
-        else
-        {
-            /* Allocate lines to functions ... these will be in address order 'cos the lines already are */
-            for ( int i = 0; i < p->nlines; i++ )
+            struct symbolFunctionStore *f = symbolFunctionAt( p, p->line[i]->lowaddr );
+            p->line[i]->function = f;
+            p->line[i]->isinline = false;
+
+            if ( f )
             {
-                struct symbolFunctionStore *f = symbolFunctionAt( p, p->line[i]->lowaddr );
-                p->line[i]->function = f;
-                p->line[i]->isinline = false;
-
-                if ( f )
-                {
-                    f->line = ( struct symbolLineStore ** )realloc( f->line, sizeof( struct symbolLineStore * ) * ( f->nlines + 1 ) );
-                    f->line[f->nlines] = p->line[i];
-                    f->nlines++;
-                }
+                f->line = ( struct symbolLineStore ** )realloc( f->line, sizeof( struct symbolLineStore * ) * ( f->nlines + 1 ) );
+                f->line[f->nlines] = p->line[i];
+                f->nlines++;
             }
-
-            retval = true;
         }
     }
 
-    dwarf_finish( dbg );
-
-    return retval;
+    /* An image with no functions to be found in it at all is no use to anyone */
+    return ( p->nfunc != 0 );
 }
 
 // ====================================================================================================
@@ -816,6 +1776,9 @@ static bool _loadSource( struct symbol *p )
 
         /* Create an entry for this file. It will remain zero (NULL) if there are no lines in it, because r was NULL */
         struct symbolSourcecodeStore *store = p->source[i] = ( struct symbolSourcecodeStore * )calloc( 1, sizeof( struct symbolSourcecodeStore ) );
+
+        /* The text is all in the one block, which is kept hold of so that it can be given back */
+        store->text = r;
 
         /* Lines in sio.c are demarked by \n, \r or \0 ... so we just need to find the indicies to one after each of those */
         while ( l )
@@ -837,6 +1800,29 @@ static bool _loadSource( struct symbol *p )
     }
 
     return true;
+}
+
+// ====================================================================================================
+
+static bool _sameFile( const struct stat *a, const struct stat *b )
+
+/* Is this the same file, with the same contents, as far as can be told without reading it? */
+
+{
+    return ( ( a->st_size == b->st_size ) &&
+#ifdef OSX
+             ( !memcmp( &a->st_mtimespec, &b->st_mtimespec, sizeof( struct timespec ) ) ) &&
+             ( !memcmp( &a->st_ctimespec, &b->st_ctimespec, sizeof( struct timespec ) ) ) &&
+             ( a->st_ino == b->st_ino ) && ( a->st_dev == b->st_dev )
+#elif defined(WIN32)
+             ( a->st_mtime == b->st_mtime ) &&
+             ( a->st_ctime == b->st_ctime )
+#else
+             ( a->st_mtim.tv_sec == b->st_mtim.tv_sec ) && ( a->st_mtim.tv_nsec == b->st_mtim.tv_nsec ) &&
+             ( a->st_ctim.tv_sec == b->st_ctim.tv_sec ) && ( a->st_ctim.tv_nsec == b->st_ctim.tv_nsec ) &&
+             ( a->st_ino == b->st_ino ) && ( a->st_dev == b->st_dev )
+#endif
+           );
 }
 
 // ====================================================================================================
@@ -933,11 +1919,30 @@ const char *symbolGetProducer( struct symbol *p, unsigned int index )
 
 const char *symbolGetFilename( struct symbol *p, unsigned int index )
 
-/* Get filename string for specified index */
+/* Get filename string for specified index, less whatever was to be stripped from the front of it */
 
 {
     assert( p );
-    return ( index < p->tableLen[PT_FILENAME] ) ? p->stringTable[PT_FILENAME][index] : NULL;
+
+    if ( index >= p->tableLen[PT_FILENAME] )
+    {
+        return NULL;
+    }
+
+    const char *f = p->stringTable[PT_FILENAME][index];
+
+    if ( p->deleteMaterial )
+    {
+        const size_t l = strlen( p->deleteMaterial );
+
+        /* If we can't delete everything then don't delete anything */
+        if ( !strncmp( f, p->deleteMaterial, l ) )
+        {
+            f += l;
+        }
+    }
+
+    return f;
 }
 
 // ====================================================================================================
@@ -949,6 +1954,11 @@ symbolMemptr symbolCodeAt( struct symbol *p, symbolMemaddr addr, unsigned int *l
 {
     assert( p );
     int i;
+
+    if ( !p->nsect_mem )
+    {
+        return NULL;
+    }
 
     /* A speedup in case we're looking in the same region as previously */
     if ( ( p->cachedSearchIndex != -1 ) &&
@@ -968,7 +1978,7 @@ symbolMemptr symbolCodeAt( struct symbol *p, symbolMemaddr addr, unsigned int *l
     for ( i = p->nsect_mem - 1; i && p->mem[i].start > addr; i-- );
 
     /* Are we within this code? */
-    if ( addr - p->mem[i].start < p->mem[i].len )
+    if ( ( addr >= p->mem[i].start ) && ( addr - p->mem[i].start < p->mem[i].len ) )
     {
         p->cachedSearchIndex = i;
 
@@ -993,303 +2003,125 @@ void symbolDelete( struct symbol *p )
 /* Delete symbol set */
 
 {
-    if ( p )
+    if ( !p )
     {
-        /* We are done with any elf that might have been open */
-        if ( p->fd >= 0 )
-        {
-            /* There is no point in nulling p->fd cos we will delete p anyway */
-            close( p->fd );
-        }
-
-        /* Close the disassembler if it's in use */
-        if ( !p->caphandle )
-        {
-            cs_close( &p->caphandle );
-        }
-
-        if ( p->nsect_mem )
-        {
-            for ( int i = p->nsect_mem - 1; i; i-- )
-            {
-                if ( p->mem[i].name )
-                {
-                    free( p->mem[i].name );
-
-                    if ( p->mem[i].data )
-                    {
-                        free( p->mem[i].data );
-                    }
-                }
-            }
-
-            free( p->mem );
-        }
-
-        while ( p->nfunc )
-        {
-            struct symbolFunctionStore *f = p->func[--p->nfunc];
-
-            if ( f->funcname )
-            {
-                /* Remove the functionName, assuming we have one */
-                free( f->funcname );
-            }
-
-            if ( f->manglename )
-            {
-                /* Remove the mangled name, assuming we have one */
-                free( f->manglename );
-            }
-
-            if ( f->line )
-            {
-                /* ...and any source code cross-references */
-                free( f->line );
-            }
-
-            free( f );
-        }
-
-        /* Flush the string tables */
-        for ( enum symbolTables pt = 0; pt < PT_NUMTABLES; pt++ )
-        {
-            while ( p->tableLen[pt] )
-            {
-                free( p->stringTable[pt][--p->tableLen[pt]] );
-            }
-        }
-
-        /* Flush the source code line records */
-        for ( int i = 0; i < p->nlines; i++ )
-        {
-            free( p->line[i] );
-        }
-
-        if ( p->line )
-        {
-            free( p->line );
-        }
-
-        /* Remove any source code we might be holding */
-        for ( int i = 0; i < p->tableLen[PT_FILENAME]; i++ )
-        {
-            /* Text is all allocated in one block by readsource, so just deleting the firt element is enough */
-            free( p->source[i]->linetext[0] );
-
-            /* ...and the block of pointers to lines in that text */
-            free( p->source[i] );
-        }
-
-        free( p );
+        return;
     }
 
-    p = NULL;
+    /* We are done with any elf that might still be open */
+    if ( p->fd >= 0 )
+    {
+        close( p->fd );
+    }
+
+    /* Close the disassembler if it's in use */
+    if ( p->disassemblerClose )
+    {
+        p->disassemblerClose( p );
+    }
+
+    for ( unsigned int i = 0; i < p->nsect_mem; i++ )
+    {
+        free( p->mem[i].name );
+        free( p->mem[i].data );
+    }
+
+    free( p->mem );
+
+    while ( p->nfunc )
+    {
+        /* This takes the name, and the cross-references to the source code lines, with it */
+        _freeFunction( p->func[--p->nfunc] );
+    }
+
+    free( p->func );
+
+    /* Remove any source code we might be holding. This is done before the string tables go, because the */
+    /* number of files is the length of one of those.                                                    */
+    if ( p->source )
+    {
+        for ( unsigned int i = 0; i < p->tableLen[PT_FILENAME]; i++ )
+        {
+            if ( p->source[i] )
+            {
+                free( p->source[i]->text );
+                free( p->source[i]->linetext );
+                free( p->source[i] );
+            }
+        }
+
+        free( p->source );
+    }
+
+    /* Flush the string tables */
+    for ( enum symbolTables pt = 0; pt < PT_NUMTABLES; pt++ )
+    {
+        while ( p->tableLen[pt] )
+        {
+            free( p->stringTable[pt][--p->tableLen[pt]] );
+        }
+
+        free( p->stringTable[pt] );
+    }
+
+    /* Flush the source code line records */
+    for ( unsigned int i = 0; i < p->nlines; i++ )
+    {
+        free( p->line[i] );
+    }
+
+    free( p->line );
+    free( p->filename );
+    free( p->deleteMaterial );
+    free( p );
 }
 
 // ====================================================================================================
 
-char *symbolDisassembleLine( struct symbol *p, enum instructionClass *ic, symbolMemaddr addr, symbolMemaddr *newaddr )
+bool symbolCanDemangle( void )
 
-/* Return assembly code representing this line */
+/* Can C++ names be demangled by this build? */
 
 {
-    cs_insn *insn;
-    size_t count;
-    static char op[255];
-
-    if ( newaddr )
-    {
-        *newaddr = NO_ADDRESS;
-    }
-
-    *ic = 0;
-
-    if ( !p->caphandle )
-    {
-        /* Disassembler isn't initialised yet */
-        if ( cs_open( CS_ARCH_ARM, CS_MODE_THUMB + CS_MODE_LITTLE_ENDIAN + CS_MODE_MCLASS, &p->caphandle ) != CS_ERR_OK )
-        {
-            return NULL;
-        }
-
-        cs_option( p->caphandle, CS_OPT_DETAIL, CS_OPT_ON );
-    }
-
-    unsigned int avail = 0;
-    symbolMemptr m = symbolCodeAt( p, addr, &avail );
-
-    if ( ( !m ) || ( avail < 2 ) )
-    {
-        /* If we don't have memory then we can't decode */
-        return NULL;
-    }
-
-    /* The length of a Thumb instruction is given by its first halfword, whatever the disassembler makes of it */
-    uint16_t hw1 = m[0] | ( m[1] << 8 );
-    bool is4Byte = ( ( hw1 & 0xe000 ) == 0xe000 ) && ( ( hw1 & 0x1800 ) != 0 );
-    uint16_t hw2 = ( is4Byte && ( avail >= 4 ) ) ? ( m[2] | ( m[3] << 8 ) ) : 0;
-
-    *ic = is4Byte ? LE_IC_4BYTE : LE_IC_NONE;
-
-    if ( is4Byte && ( avail < 4 ) )
-    {
-        /* Instruction runs off the end of the memory we hold */
-        sprintf( op, "No disassembly" );
-        return op;
-    }
-
-    count = cs_disasm( p->caphandle, m, is4Byte ? 4 : 2, addr, 1, &insn );
-
-    if ( count > 0 )
-    {
-        /* Characterise the instruction using rules from F1.3 of ARM IHI0064H.a */
-        cs_arm *arm = &insn->detail->arm;
-        bool pcIsDest = ( arm->op_count > 0 ) && ( arm->operands[0].type == ARM_OP_REG ) && ( arm->operands[0].reg == ARM_REG_PC );
-        bool pcInList = false;
-
-        for ( int n = 0; n < arm->op_count; n++ )
-        {
-            if ( ( arm->operands[n].type == ARM_OP_REG ) && ( arm->operands[n].reg == ARM_REG_PC ) )
-            {
-                pcInList = true;
-            }
-        }
-
-        /* Wait for interrupt/event are identified from their encoding; they are hints as far as the disassembler goes */
-        bool isWFx = ( ( !is4Byte ) && ( ( hw1 == 0xbf20 ) || ( hw1 == 0xbf30 ) ) ) ||
-                     ( ( is4Byte ) && ( hw1 == 0xf3af ) && ( ( hw2 == 0x8002 ) || ( hw2 == 0x8003 ) ) );
-
-        /* Was it a subroutine call? */
-        *ic |= ( ( insn->id == ARM_INS_BL ) || ( insn->id == ARM_INS_BLX ) ) ? LE_IC_JUMP | LE_IC_CALL : 0;
-
-        /* Was it a regular call? */
-        *ic |= ( ( insn->id == ARM_INS_B )    || ( insn->id == ARM_INS_BX )  || ( insn->id == ARM_INS_ISB ) ||
-                 ( insn->id == ARM_INS_TBB )  || ( insn->id == ARM_INS_TBH ) || ( insn->id == ARM_INS_BXJ ) ||
-                 ( insn->id == ARM_INS_CBZ )  || ( insn->id == ARM_INS_CBNZ ) ||
-                 ( isWFx && p->wfxIsBranch )
-               ) ? LE_IC_JUMP : 0;
-
-        /* Data processing with the PC as destination. Only the 16 bit ADD and MOV forms can do this in Thumb. */
-        *ic |= ( ( !is4Byte ) && ( ( insn->id == ARM_INS_ADD ) || ( insn->id == ARM_INS_MOV ) ) && pcIsDest ) ? LE_IC_JUMP : 0;
-
-        /* Load multiple with the PC amongst the registers loaded */
-        *ic |= ( ( ( insn->id == ARM_INS_LDM ) || ( insn->id == ARM_INS_LDMDB ) || ( insn->id == ARM_INS_POP ) ) && pcInList ) ? LE_IC_JUMP : 0;
-
-        /* Load to the PC */
-        *ic |= ( ( insn->id == ARM_INS_LDR ) && pcIsDest ) ? LE_IC_JUMP : 0;
-
-        /* Was it an exception return? */
-        *ic |=  ( ( insn->id == ARM_INS_ERET ) ) ? LE_IC_JUMP | LE_IC_IRET : 0;
-
-
-        /* Add text describing instruction */
-        if ( *ic & LE_IC_4BYTE )
-        {
-            sprintf( op, "%8"PRIx64":   %02x%02x %02x%02x   %s %s", insn->address, insn->bytes[1], insn->bytes[0], insn->bytes[3], insn->bytes[2], insn->mnemonic, insn->op_str );
-        }
-        else
-        {
-            sprintf( op, "%8"PRIx64":   %02x%02x        %s  %s", insn->address, insn->bytes[1], insn->bytes[0], insn->mnemonic, insn->op_str  );
-        }
-
-        /* Check to see if this is a direct branch, in which case the destination is in the immediate operand. */
-        /* Immediates on anything else (for example the writeback offset in 'ldr pc, [sp], #4') are not destinations. */
-        cs_detail *detail = insn->detail;
-
-        if ( ( insn->id == ARM_INS_B ) || ( insn->id == ARM_INS_BL ) || ( insn->id == ARM_INS_BLX ) ||
-                ( insn->id == ARM_INS_CBZ ) || ( insn->id == ARM_INS_CBNZ ) )
-        {
-            for ( int n = 0; n <  detail->arm.op_count; n++ )
-            {
-                if ( detail->arm.operands[n].type == ARM_OP_IMM )
-                {
-                    *ic |= LE_IC_IMMEDIATE;
-
-                    if ( newaddr )
-                    {
-                        *newaddr = detail->arm.operands[n].imm;
-                    }
-
-                    break;
-                }
-            }
-        }
-        else if ( ( insn->id == ARM_INS_ISB ) || ( isWFx && p->wfxIsBranch ) )
-        {
-            /* These are traced as branches, but the destination is always the following instruction */
-            *ic |= LE_IC_IMMEDIATE;
-
-            if ( newaddr )
-            {
-                *newaddr = addr + insn->size;
-            }
-        }
-
-
-        /* Add classifications ( for debug ) */
-        //if ( *ic )
-        //            {
-        //                fsprintf ( stderr, &op[strlen( op )], " ; %s%s%s%s",  *ic & LE_IC_JUMP ? "JUMP " : "", *ic & LE_IC_CALL ? "CALL " : "", *ic & LE_IC_IMMEDIATE ? "IMM " : "", *ic & LE_IC_IRET ? "IRET " : "" );
-        //            }
-    }
-    else
-    {
-        /* Not something the disassembler recognises. Keep the address and length so flow can carry on past it. */
-        if ( is4Byte )
-        {
-            sprintf( op, "%8"PRIx32":   %04x %04x   <undecoded>", ( uint32_t )addr, hw1, hw2 );
-        }
-        else
-        {
-            sprintf( op, "%8"PRIx32":   %04x        <undecoded>", ( uint32_t )addr, hw1 );
-        }
-    }
-
-    if ( count > 0 )
-    {
-        cs_free( insn, count );
-    }
-
-    return op;
+#ifdef HAVE_CXA_DEMANGLE
+    return true;
+#else
+    return false;
+#endif
 }
 
 // ====================================================================================================
 
 bool symbolSetValid( struct symbol *p )
 
-/* Check if current symbols are valid. True if we've read them and the file we read from hasn't */
-/* evaporated in the meantime. Not a perfect heuristic, but pretty reasonable.                  */
+/* Check if current symbols are valid. True if we've read them and the file we read them from is still */
+/* the same one, of the same size, and has not been written to since.                                  */
 
 {
-#define ELF_MAGIC (0x464c457f)
-    uint32_t magicMatch;
+    struct stat now;
 
-    if ( ( p ) && ( p->fd >= 0 ) )
+    if ( ( !p ) || ( !p->filename ) || ( 0 != stat( p->filename, &now ) ) )
     {
-        /* See if we can read from this file */
-        lseek( p->fd, 0, SEEK_SET );
-
-        if ( sizeof( magicMatch ) == read( p->fd, &magicMatch, sizeof( magicMatch ) ) )
-        {
-            if ( ELF_MAGIC == magicMatch )
-            {
-                return true;
-            }
-        }
+        return false;
     }
 
-    return false;
+    return _sameFile( &p->st, &now );
 }
 
 // ====================================================================================================
 
-struct symbol *symbolAcquire( char *filename, bool loadmem, bool loadsource )
+struct symbol *symbolAcquireWith( const char *filename, const struct symbolOptions *options )
 
-/* Collect symbol set with specified components */
+/* Collect symbol set as directed by the options */
 
 {
+    struct elfFuncs ef = { 0 };
+    struct elfFuncs labels = { 0 };
+    struct elfFuncs *el = options->labels ? &labels : NULL;
     struct symbol *p = ( struct symbol * )calloc( 1, sizeof( struct symbol ) );
+    bool ok;
+
+    MEMCHECK( p, NULL );
 
     /* O_BINARY Only needed on platforms that differentiate between binary and text files */
 #ifndef O_BINARY
@@ -1303,22 +2135,59 @@ struct symbol *symbolAcquire( char *filename, bool loadmem, bool loadsource )
         return NULL;
     }
 
-    /* Load the memory image if this was requested...if it fails then we fail */
-    if ( loadmem && ( !_readProg( p ) ) )
+    /* Note how the file looks now, so that any change to it later can be spotted */
+    if ( 0 != fstat( p->fd, &p->st ) )
     {
-        symbolDelete( p );
+        close( p->fd );
+        free( p );
         return NULL;
     }
 
-    /* Load the functions and source code line mappings if requested */
-    if ( !_readLines( p ) )
+    p->filename = strdup( filename );
+    p->deleteMaterial = ( ( options->deleteMaterial ) && ( *options->deleteMaterial ) ) ? strdup( options->deleteMaterial ) : NULL;
+    p->cachedSearchIndex = -1;
+
+    /* Add an empty string to each string table, so the 0th element is the empty string in all cases */
+    for ( enum symbolTables pt = 0; pt < PT_NUMTABLES; pt++ )
     {
-        symbolDelete( p );
-        return NULL;
+        _findOrAddString( "", &p->stringTable[pt],  &p->tableLen[pt] );
     }
 
-    /* ...finally, the source code if requested. This can only be done if mem or functions we requested */
-    if ( ( loadsource && loadmem )  && !_loadSource( p ) )
+    /* Load the memory image if this was requested, and the functions that the ELF has...if it fails then we fail */
+    ok = _readElf( p, options->loadmem, &ef, el );
+
+    if ( ok )
+    {
+        /* Load the functions and source code line mappings */
+        _readDwarf( p, &ef, options->demangle );
+        ok = _buildTables( p, &ef, el, options->demangle );
+    }
+
+    /* ...finally, the source code if requested */
+    if ( ( ok ) && ( options->loadsource ) )
+    {
+        ok = _loadSource( p );
+    }
+
+    while ( ef.n )
+    {
+        free( ef.f[--ef.n].name );
+    }
+
+    free( ef.f );
+
+    while ( labels.n )
+    {
+        free( labels.f[--labels.n].name );
+    }
+
+    free( labels.f );
+
+    /* The file is not needed any more, and holding onto it gets in the way of whatever wants to replace it */
+    close( p->fd );
+    p->fd = -1;
+
+    if ( !ok )
     {
         symbolDelete( p );
         return NULL;
@@ -1326,124 +2195,17 @@ struct symbol *symbolAcquire( char *filename, bool loadmem, bool loadsource )
 
     return p;
 }
-// ====================================================================================================
-// ====================================================================================================
-// ====================================================================================================
-// Test routines
-// ====================================================================================================
-// ====================================================================================================
+
 // ====================================================================================================
 
-/* Test routines can be built with;
- * gcc -DTESTING_LOADELF loadelf.c readsource.c -I../Inc -I../subprojects/libdwarf-0.7.0/src/lib/libdwarf -ggdb -lcapstone -lelf ../build/subprojects/libdwarf-0.7.0/src/lib/libdwarf/libdwarf.so.0
- */
+struct symbol *symbolAcquire( const char *filename, bool loadmem, bool loadsource )
 
-#ifdef TESTING_LOADELF
-
-bool _listLines( struct symbol *p )
+/* Collect symbol set with specified components */
 
 {
-    int index = 0;
-    struct symbolLineStore *l;
+    const struct symbolOptions options = { .loadmem = loadmem, .loadsource = loadsource };
 
-    while ( ( l = symbolLineIndex( p, index++ ) ) )
-    {
-        fprintf( stderr, "   " MEMADDRF "..." MEMADDRF " %4d ( %s )" EOL, l->lowaddr, l->highaddr, l->startline, symbolGetFilename( p, l->filename ) );
-    }
+    return symbolAcquireWith( filename, &options );
 }
 
 // ====================================================================================================
-
-bool _listFunctions( struct symbol *p, bool includeLines )
-
-{
-    int iter = 0;
-    struct symbolFunctionStore *f;
-    struct symbolLineStore *l;
-
-    while ( f = symbolFunctionIndex( p, iter++ ) )
-    {
-        fprintf( stderr, MEMADDRF "..." MEMADDRF " %s ( %s %d,%d ) %s" EOL, f->lowaddr, f->highaddr, f->funcname, symbolGetFilename( p, f->filename ), f->startline, f->startcol,
-                 f->manglename ? f->manglename : "" );
-
-        if ( includeLines )
-        {
-            int iter2 = 0;
-
-            while ( l = symbolFunctionLineIndex( f, iter2++ ) )
-            {
-                fprintf( stderr, "   " MEMADDRF "..." MEMADDRF " %4d ( %s )" EOL, l->lowaddr, l->highaddr, l->startline, symbolGetFilename( p, l->filename ) );
-
-                if ( ( l->function != f ) || ( l->filename != f->filename ) )
-                {
-                    fprintf( stderr, "*****DATA INCONSISTENCY" EOL );
-                }
-            }
-        }
-    }
-}
-
-// ====================================================================================================
-
-bool _listFile( struct symbol *p, int fileNo )
-
-{
-    const char *t;
-    int i = 0;
-
-    while ( t = symbolSource( p, fileNo, i++ ) )
-    {
-        fprintf( stderr, "%s", t );
-    }
-}
-
-// ====================================================================================================
-
-bool _disassemble( struct symbol *p, symbolMemaddr a, unsigned int len )
-
-
-{
-    enum instructionClass ic;
-    symbolMemaddr addr;
-    symbolMemaddr newaddr;
-
-    for ( addr = a; addr < a + len; addr += ic & LE_IC_4BYTE ? 4 : 2 )
-    {
-        char *u = symbolDisassembleLine( p, &ic, addr, &newaddr );
-        fprintf( stderr, "%s\n", u );
-    }
-
-    return true;
-}
-// ====================================================================================================
-
-void main( int argc, char *argv[] )
-
-{
-    enum instructionClass ic;
-    struct symbol *p = symbolAcquire( argv[1], true, true );
-
-    if ( !p )
-    {
-        fprintf( stderr, "Failed to aquire" EOL );
-        exit( -1 );
-    }
-
-    struct symbolLineStore *s;
-
-    for ( int i = 0; i < p->nlines; i++ )
-    {
-        s = symbolLineIndex( p, i );
-
-        fprintf( stderr, "\n%08x ... %08x %s %s", ( uint32_t )s->lowaddr, ( uint32_t )s->highaddr, s->isinline ? "INLINE" : "", symbolSource( p, s->filename, s->startline - 1 ) );
-
-        if ( ( s->lowaddr > 0x08000000 ) && ( s->highaddr != -1 ) )
-            for ( symbolMemaddr b = s->lowaddr; b < s->highaddr; )
-            {
-                fprintf( stderr, "         %s\n", symbolDisassembleLine( p, &ic, b, NULL ) );
-                b += ic & LE_IC_4BYTE ? 4 : 2;
-            }
-    }
-}
-// ====================================================================================================
-#endif

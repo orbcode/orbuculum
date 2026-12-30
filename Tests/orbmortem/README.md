@@ -15,6 +15,7 @@ Abbreviations used here are;
 | P0 element   | An ETMv4 trace element that can be committed or cancelled |
 | OpenCSD      | The Arm reference trace decoder |
 | ORBFLOW      | The framed stream that orbuculum serves |
+| DWARF        | The debug information format that an ELF carries; where functions and source lines are described |
 
 These check that orbmortem turns a trace back into the program flow that actually happened; the
 decoding of the trace, the reading of the image (functions, source lines, instructions), the
@@ -29,6 +30,7 @@ one is `hwtest.sh`, which runs the same checks on a target that is connected, an
 | `orbmortem-etm35-flow*`              | `run_test.py`    | The same from an ETMv3.5 trace source, in two configurations         |
 | `orbmortem-instruction-classifier`   | `test_disasm.py` | Every Thumb instruction encoding; size, is it a branch, where to     |
 | `orbmortem-symbols`                  | `test_symbols.py`| Function and source line tables, against the toolchain's view        |
+| `orbmortem-loader`                   | `test_loader.py` | The same for awkward images; no debug information, C++, split functions, code at zero, an image that changes |
 | `orbmortem-synthetic-traces*`        | `test_synth.py`  | Thousands of generated traces; every packet form, every circumstance |
 | `orbmortem-synthetic-traces-etm35`   | `test_synth3.py` | The same for ETMv3                                                   |
 | `orbmortem-interactive`              | `test_ui.py`     | The interactive front end, driven through a pseudo terminal          |
@@ -172,10 +174,48 @@ loader makes of an instruction; this test feeds it every 16 bit encoding, every 
 branch, and a large random sample of everything else (about 400,000 encodings) and compares with
 `thumb_ref.py`.
 
+The loader also says which of the indirect branches are returns from a subroutine (the PC loaded from LR or
+from the stack). orbmortem makes no use of that, but anything that keeps track of calls needs it, so it is
+checked here in the same way.
+
 ## Functions and lines (`test_symbols.py`)
 
 Every function the toolchain knows about must be found, with the same extent, and every instruction
 address must be attributed to the same source file and line as `addr2line` gives it.
+
+## Awkward images (`test_loader.py`)
+
+The flow test image is well behaved; it is C, all of it has debug information, and every function is in one
+place. `target/loader/` builds five small images that are not, and `data/loader/` holds them along with what the
+toolchain says is in each (`.ref`; function symbols from `readelf`, demangled names from `c++filt`, lines
+from `addr2line`). As everywhere else, the toolchain is only needed to make those and not to run the test.
+
+| Image         | What is awkward about it                                         | What must be so                                      |
+|---------------|------------------------------------------------------------------|------------------------------------------------------|
+| `mixed.elf`   | C++ with debug information, linked with C and assembly that have none | Functions with no debug information are found from the ELF symbol table. Names demangle to what `c++filt` gives, including for functions that only one file can see. Two functions of the same name in two files stay two functions. A function written in a header belongs to the header. A function symbol with no size runs up to the next one, and a label is not a function |
+| `nodebug.elf` | The same with the debug information stripped                     | Every function is still found, and no lines are      |
+| `zero.elf`    | Code from address zero up, and a function the linker threw away  | The function at zero is found with its own lines; the one thrown away is not, although what is left of its debug information says that it is at zero too |
+| `split4.elf`  | A function in two places (`.debug_ranges`, DWARF4)               | Both parts are found, as the one function            |
+| `split5.elf`  | The same (`.debug_rnglists`, DWARF5)                             | Both parts are found, as the one function            |
+
+All of them get the checks that `test_symbols.py` makes too, once with names as the debug information has them
+and once demangled. Demangling is done by the C++ runtime (`__cxa_demangle`); a build that has none says so, and
+the demangled half is left out.
+
+The last two images are x86-64, because gcc will not split a function for Arm. Nothing here is run, and the
+reading of functions and lines does not care what the instructions are.
+
+`addr2line` is not believed for the function at zero in `zero.elf`. It reports the lines of the function that was
+thrown away, which is exactly the mistake that the loader is being checked for.
+
+Finally, the loader has to notice when the image it read is no longer the one on disk, because a rebuild in the
+middle of a session is ordinary. An image is loaded and then left alone, written to, made longer, replaced by
+another file with the same size and times (which is what a linker does), and deleted. Only the first of those
+may still be reported as valid.
+
+To make the images and references again (needs `arm-none-eabi-gcc`, `arm-none-eabi-g++` and a host `g++`);
+
+    make -C target/loader
 
 ## Synthesised traces (`test_synth.py`)
 
@@ -418,4 +458,8 @@ uses an instruction or exception that must be seen, add it to the lists at the t
 * Cancel and Mispredict from real hardware. No hardware that we have produces them; see Speculation above.
 * What a cancel does to timestamps and cycle counts that arrived in the part that is cancelled. They are kept, as the
   specification says, but nothing checks it.
+* A function in more than one place as an Arm toolchain would describe it. No Arm gcc that we have will make one, so
+  the images for that are x86-64. The debug information is in the same form whatever the processor.
+* Noticing a changed image on Windows. The test runs anywhere, but a replacement with the same size and times is only
+  told apart by being a different file, and Windows does not say.
 * Lazy floating point stacking. It changes what is on the stack, not what is in the trace.

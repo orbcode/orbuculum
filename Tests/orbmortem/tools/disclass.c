@@ -11,14 +11,28 @@
  *   disclass raw <binfile> <base> <slot>   : Classify one instruction at the start of each slot
  *                                            sized region of a raw binary image loaded at base
  *   disclass elf <elffile> <start> <end>   : Walk the instructions in [start,end) of an elf file
- *   disclass sym <elffile>                 : Dump the function and line tables of an elf file
+ *   disclass sym <elffile> [demangle] [labels] [delete=<material>]
+ *                                          : Dump the function and line tables of an elf file, with C++
+ *                                            names demangled, with functions taken from the labels in the
+ *                                            code and with material stripped from the front of filenames
+ *                                            if those are asked for
+ *   disclass watch <elffile>               : Load an elf file, then say if the loader considers what it
+ *                                            holds to still be valid each time a line arrives on stdin
  *
  * Output for raw and elf is one line per instruction;
  *
  *   <address> <size> <flags> <destination> <text>
  *
- * where flags are J(ump) C(all) I(mmediate) R(eturn from exception) or - for none, and destination
- * is ffffffff if the instruction does not provide one.
+ * where flags are J(ump) C(all) I(mmediate) R(eturn from exception) (re)T(urn from subroutine) or - for
+ * none, and destination is ffffffff if the instruction does not provide one.
+ *
+ * Output for sym is a line for what the build can do, then one for each function and each line;
+ *
+ *   C demangle=<0|1>
+ *   F <low> <high> <D(ebug information)|E(lf symbol table)> <file> <line> <name>
+ *   L <low> <high> <file> <line> <function, or - for none>
+ *
+ * A file that has no name is shown as -. Names of functions come last because a demangled one has spaces in it.
  */
 
 #include <stdio.h>
@@ -63,6 +77,11 @@ static void _report( struct symbol *s, symbolMemaddr addr, unsigned int *size )
     if ( ic & LE_IC_IRET )
     {
         *f++ = 'R';
+    }
+
+    if ( ic & LE_IC_RETURN )
+    {
+        *f++ = 'T';
     }
 
     if ( f == flags )
@@ -140,12 +159,44 @@ static int _elf( char *filename, symbolMemaddr start, symbolMemaddr end )
     return 0;
 }
 // ====================================================================================================
-static int _sym( char *filename )
+static const char *_file( struct symbol *s, unsigned int index )
 
 {
-    struct symbol *s = symbolAcquire( filename, true, false );
+    const char *f = symbolGetFilename( s, index );
+
+    return ( ( f ) && ( *f ) ) ? f : "-";
+}
+// ====================================================================================================
+static int _sym( char *filename, int argc, char *argv[] )
+
+{
+    struct symbolOptions so = { .loadmem = true };
+    struct symbol *s;
     struct symbolFunctionStore *f;
     struct symbolLineStore *l;
+
+    for ( int i = 0; i < argc; i++ )
+    {
+        if ( !strcmp( argv[i], "demangle" ) )
+        {
+            so.demangle = true;
+        }
+        else if ( !strcmp( argv[i], "labels" ) )
+        {
+            so.labels = true;
+        }
+        else if ( !strncmp( argv[i], "delete=", 7 ) )
+        {
+            so.deleteMaterial = &argv[i][7];
+        }
+        else
+        {
+            fprintf( stderr, "Unknown option %s\n", argv[i] );
+            return -1;
+        }
+    }
+
+    s = symbolAcquireWith( filename, &so );
 
     if ( !s )
     {
@@ -153,14 +204,26 @@ static int _sym( char *filename )
         return -1;
     }
 
+    printf( "C demangle=%d\n", symbolCanDemangle() );
+
     for ( unsigned int i = 0; ( f = symbolFunctionIndex( s, i ) ); i++ )
     {
-        printf( "F %08x %08x %s %s %u\n", f->lowaddr, f->highaddr, f->funcname, symbolGetFilename( s, f->filename ), f->startline );
+        printf( "F %08x %08x %c %s %u %s\n", f->lowaddr, f->highaddr, f->fromElf ? 'E' : 'D', _file( s, f->filename ), f->startline, f->funcname );
+
+        /* Check that every address in it is found to be in it */
+        for ( symbolMemaddr a = f->lowaddr; ( a >= f->lowaddr ) && ( a <= f->highaddr ); a += 2 )
+        {
+            if ( symbolFunctionAt( s, a ) != f )
+            {
+                printf( "X %08x function lookup does not give %s\n", a, f->funcname );
+                break;
+            }
+        }
     }
 
     for ( unsigned int i = 0; ( l = symbolLineIndex( s, i ) ); i++ )
     {
-        printf( "L %08x %08x %s %u %s\n", l->lowaddr, l->highaddr, symbolGetFilename( s, l->filename ), l->startline,
+        printf( "L %08x %08x %s %u %s\n", l->lowaddr, l->highaddr, _file( s, l->filename ), l->startline,
                 l->function ? l->function->funcname : "-" );
     }
 
@@ -182,6 +245,31 @@ static int _sym( char *filename )
     return 0;
 }
 // ====================================================================================================
+static int _watch( char *filename )
+
+{
+    struct symbol *s = symbolAcquire( filename, false, false );
+    char line[80];
+
+    if ( !s )
+    {
+        fprintf( stderr, "Cannot load %s\n", filename );
+        return -1;
+    }
+
+    printf( "loaded\n" );
+    fflush( stdout );
+
+    while ( fgets( line, sizeof( line ), stdin ) )
+    {
+        printf( "%s\n", symbolSetValid( s ) ? "valid" : "changed" );
+        fflush( stdout );
+    }
+
+    symbolDelete( s );
+    return 0;
+}
+// ====================================================================================================
 int main( int argc, char *argv[] )
 
 {
@@ -195,12 +283,17 @@ int main( int argc, char *argv[] )
         return _elf( argv[2], strtoul( argv[3], NULL, 0 ), strtoul( argv[4], NULL, 0 ) );
     }
 
-    if ( ( argc == 3 ) && ( !strcmp( argv[1], "sym" ) ) )
+    if ( ( argc == 3 ) && ( !strcmp( argv[1], "watch" ) ) )
     {
-        return _sym( argv[2] );
+        return _watch( argv[2] );
     }
 
-    fprintf( stderr, "Usage: %s raw <binfile> <base> <slot> | elf <elffile> <start> <end> | sym <elffile>\n", argv[0] );
+    if ( ( argc >= 3 ) && ( !strcmp( argv[1], "sym" ) ) )
+    {
+        return _sym( argv[2], argc - 3, &argv[3] );
+    }
+
+    fprintf( stderr, "Usage: %s raw <binfile> <base> <slot> | elf <elffile> <start> <end> | sym <elffile> [demangle] [labels] [delete=<material>] | watch <elffile>\n", argv[0] );
     return -2;
 }
 // ====================================================================================================

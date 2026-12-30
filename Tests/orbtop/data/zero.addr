@@ -1,0 +1,18 @@
+I	00000000	./zero.c	13	at_zero
+I	00000002	./zero.c	14	at_zero
+I	00000004	./zero.c	14	at_zero
+I	00000006	./zero.c	15	at_zero
+I	00000008	./zero.c	15	at_zero
+I	0000000a	./zero.c	15	at_zero
+I	0000000c	./zero.c	15	at_zero
+I	00000010	./zero.c	18	kept
+I	00000012	./zero.c	19	kept
+I	00000016	./zero.c	20	kept
+I	00000018	./zero.c	20	kept
+I	0000001a	./zero.c	23	main
+I	0000001c	./zero.c	24	main
+I	0000001e	./zero.c	24	main
+I	00000022	./zero.c	25	main
+B	0000000e
+B	00000014
+B	00000020

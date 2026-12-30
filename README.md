@@ -544,13 +544,13 @@ horizons. How to set the target up for it, and what the output looks like, is in
 | `-j`, `--json-file`     | filename      | Output in JSON, to the file or to the screen if the name is `-`      |
 | `-l`, `--agg-lines`     |               | Aggregate for each line and not for each function                    |
 | `-o`, `--output-file`   | filename      | File for the live output that the graphs are made from               |
-| `-O`, `--objdump-opts`  | options       | Options to pass directly to objdump                                  |
 | `-P`, `--pace`          | microseconds  | Delay between blocks of data when reading from a file                |
 | `-r`, `--routines`      | number        | Routines to record in the live file (default 8)                      |
 | `-R`, `--report-files`  |               | Report filenames as part of the function discriminator               |
 | `-x`, `--eof`           |               | When reading from a file, report and terminate at the end of it      |
 
-The `OBJDUMP` environment variable names a non-standard objdump binary to use.
+The symbols are read directly from the ELF file, so objdump is not needed. A function is whatever a disassembly
+listing would show as one; everything from one label in the code to the next goes by the name of that label.
 
 ### Interrupt measurements
 
@@ -788,7 +788,6 @@ make GRAPHIC_LIBRARY=ORBLCD
 | `-E`, `--eof`           |            | Both        | When reading from a file, terminate at the end                |
 | `-g`, `--trace-chn`     | channel    | `orbstat`   | ITM channel for trace (default 30)                            |
 | `-I`, `--interval`      | milliseconds | Both      | Time to sample for                                            |
-| `-O`, `--objdump-opts`  | options    | Both        | Options to pass directly to objdump                           |
 | `-P`, `--trace-proto`   | protocol   | `orbprofile` | `ETM35` (default) or `MTB`                                   |
 | `-T`, `--all-truncate`  |            | Both        | Take the `-d` text off all references, which makes the output relative |
 | `-y`, `--graph-file`    | filename   | Both        | dotty file for structured call graph output                   |

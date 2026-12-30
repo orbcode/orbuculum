@@ -48,6 +48,15 @@ add_project_arguments(['-include', 'uicolours_default.h'], language: 'c')
 libdwarf = subproject('libdwarf', default_options: ['werror=true']).get_variable('libdwarf')
 dependencies += libdwarf
 
+# C++ names are demangled by the C++ runtime, if there is one to be had. It is done without if not.
+loadelf_deps = []
+foreach l : ['stdc++', 'c++abi', 'c++']
+    cxxabi = cc.find_library(l, required: false)
+    if loadelf_deps.length() == 0 and cxxabi.found() and cc.has_function('__cxa_demangle', dependencies: cxxabi)
+        loadelf_deps += declare_dependency(dependencies: cxxabi, compile_args: ['-DHAVE_CXA_DEMANGLE'])
+    endif
+endforeach
+
 libcapstone = dependency('capstone', version: '>=4', required: false)
 if not libcapstone.found()
     libcapstone = disabler()
@@ -126,15 +135,16 @@ executable('orbcat',
     install: true,
 )
 
-executable('orbtop',
+orbtop = executable('orbtop',
     sources: [
         'Src/orbtop.c',
         'Src/symbols.c',
+        'Src/loadelf.c',
         'Src/external/cJSON.c',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: dependencies + loadelf_deps,
     link_with: liborb,
     install: true,
 )
@@ -150,15 +160,16 @@ executable('orbdump',
     install: true,
 )
 
-executable('orbstat',
+orbstat = executable('orbstat',
     sources: [
         'Src/orbstat.c',
         'Src/symbols.c',
+        'Src/loadelf.c',
         'Src/ext_fileformats.c',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: dependencies + loadelf_deps,
     link_with: liborb,
     install: true,
 )
@@ -167,11 +178,12 @@ orbmortem = executable('orbmortem',
     sources: [
         'Src/orbmortem.c',
         'Src/loadelf.c',
+        'Src/loadelf_disassemble.c',
         'Src/sio.c',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies + [
+    dependencies: dependencies + loadelf_deps + [
         libcapstone,
     ],
     link_with: liborb,
@@ -182,11 +194,12 @@ executable('orbprofile',
     sources: [
         'Src/orbprofile.c',
         'Src/symbols.c',
+        'Src/loadelf.c',
         'Src/ext_fileformats.c',
         git_version_info_h,
     ],
     include_directories: incdirs,
-    dependencies: dependencies,
+    dependencies: dependencies + loadelf_deps,
     link_with: liborb,
     install: true,
 )
@@ -246,9 +259,10 @@ disclass = executable('disclass',
     sources: [
         'Tests/orbmortem/tools/disclass.c',
         'Src/loadelf.c',
+        'Src/loadelf_disassemble.c',
     ],
     include_directories: incdirs,
-    dependencies: dependencies + [
+    dependencies: dependencies + loadelf_deps + [
         libcapstone,
     ],
     link_with: liborb,
@@ -337,6 +351,60 @@ if python3.found()
             '--lines', orbmortem_data_dir / 'flowtest.lines.gz',
         ],
         timeout: 60,
+    )
+
+    # 3a: The same for images that are awkward; no debug information, C++, functions in more than one place, code at
+    #     address zero, and an image that changes after it has been read
+    test('orbmortem-loader', python3,
+        args: [
+            orbmortem_test_dir / 'test_loader.py',
+            '--disclass', disclass,
+            '--data', orbmortem_data_dir / 'loader',
+        ],
+        timeout: 60,
+    )
+
+    # 4: orbtop, start to finish; streams of samples in, and everything that it writes compared with what is expected
+    test('orbtop-output', python3,
+        args: [
+            meson.current_source_dir() / 'Tests' / 'orbtop' / 'test_orbtop.py',
+            '--orbtop', orbtop,
+            '--images', orbmortem_data_dir,
+            '--data', meson.current_source_dir() / 'Tests' / 'orbtop' / 'data',
+        ],
+        timeout: 300,
+    )
+
+    # 5: orbstat, the same way; a stream of calls and returns in, and the graph and the profile that it writes checked
+    test('orbstat-output', python3,
+        args: [
+            meson.current_source_dir() / 'Tests' / 'orbstat' / 'test_orbstat.py',
+            '--orbstat', orbstat,
+            '--images', orbmortem_data_dir,
+            '--addresses', meson.current_source_dir() / 'Tests' / 'orbtop' / 'data',
+            '--data', meson.current_source_dir() / 'Tests' / 'orbstat' / 'data',
+        ],
+        timeout: 120,
+    )
+
+    # 6: The symbol module underneath orbtop, orbstat and orbprofile, one instruction at a time
+    symlook = executable('symlook',
+        sources: ['Tests/symbols/symlook.c', 'Src/symbols.c', 'Src/loadelf.c'],
+        include_directories: incdirs,
+        dependencies: dependencies + loadelf_deps,
+        link_with: liborb,
+        install: false,
+    )
+
+    test('symbols-lookup', python3,
+        args: [
+            meson.current_source_dir() / 'Tests' / 'symbols' / 'test_symbols.py',
+            '--symlook', symlook,
+            '--images', orbmortem_data_dir,
+            '--addresses', meson.current_source_dir() / 'Tests' / 'orbtop' / 'data',
+            '--data', meson.current_source_dir() / 'Tests' / 'symbols' / 'data',
+        ],
+        timeout: 120,
     )
 
     #    How much of that is done is set by -Dorbmortem_tests; see Tests/orbmortem/README.md.

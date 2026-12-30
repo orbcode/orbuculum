@@ -96,7 +96,8 @@ def main():
             continue
 
         if p[0] == 'F':
-            funcs.append((int(p[1], 16), int(p[2], 16), p[3]))
+            # F <low> <high> <where it was found> <file> <line> <name>
+            funcs.append((int(p[1], 16), int(p[2], 16), p[6]))
         elif p[0] == 'L':
             lines.append((int(p[1], 16), int(p[2], 16), os.path.basename(p[3]), int(p[4]), p[5]))
         elif p[0] == 'X':

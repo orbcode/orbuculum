@@ -59,7 +59,6 @@ struct Options                           /* Record for options, either defaults 
     bool truncateDeleteMaterial;         /* Do we want this material totally removing from file references? */
 
     char *elffile;                       /* Target program config */
-    char *odoptions;                     /* Options to pass directly to objdump */
 
     char *dotfile;                       /* File to output dot information */
     char *profile;                       /* File to output profile information */
@@ -287,7 +286,6 @@ static void _hashFindOrCreate( struct RunTime *r, uint32_t addr, struct execEntr
             ( *h )->jumpdest      = n.assy[n.assyLine].jumpdest;
             ( *h )->is4Byte       = n.assy[n.assyLine].is4Byte;
             ( *h )->codes         = n.assy[n.assyLine].codes;
-            ( *h )->assyText      = n.assy[n.assyLine].lineText;
         }
         else
         {
@@ -507,7 +505,6 @@ static void _printHelp( const char *const progName )
     genericsFPrintf( stderr, "    -h, --help:         This help" EOL );
     genericsFPrintf( stderr, "    -I, --interval:     <Interval> Time between samples (in ms)" EOL );
     genericsFPrintf( stderr, "    -M, --no-colour:    Supress colour in output" EOL );
-    genericsFPrintf( stderr, "    -O, --objdump-opts: <options> Options to pass directly to objdump" EOL );
     genericsFPrintf( stderr, "    -P, --trace-proto:  {ETM35|MTB} trace protocol to use, default is ETM35" EOL );
     genericsFPrintf( stderr, "    -p, --protocol:     { OFLOW ETM } Protocol to communicate, default is OFLOW. Must be given if -s is" EOL );
     genericsFPrintf( stderr, "    -s, --server:       <Server>:<Port> to use" EOL );
@@ -538,7 +535,6 @@ static struct option _longOptions[] =
     {"interval", required_argument, NULL, 'I'},
     {"no-colour", no_argument, NULL, 'M'},
     {"no-color", no_argument, NULL, 'M'},
-    {"objdump-opts", required_argument, NULL, 'O'},
     {"trace-proto", required_argument, NULL, 'P'},
     {"protocol", required_argument, NULL, 'p'},
     {"server", required_argument, NULL, 's'},
@@ -559,7 +555,7 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     bool serverExplicit = false;
     bool portExplicit = false;
 
-    while ( ( c = getopt_long ( argc, argv, "ADd:e:Ef:hVI:MO:P:p:s:t:Tv:y:z:", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "ADd:e:Ef:hVI:MP:p:s:t:Tv:y:z:", _longOptions, &optionIndex ) ) != -1 )
 
         switch ( c )
         {
@@ -612,12 +608,6 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
             // ------------------------------------
             case 'I':
                 r->options->sampleDuration = atoi( optarg );
-                break;
-
-            // ------------------------------------
-
-            case 'O':
-                r->options->odoptions = optarg;
                 break;
 
             // ------------------------------------
@@ -768,7 +758,6 @@ static bool _processOptions( int argc, char *argv[], struct RunTime *r )
     genericsReport( V_INFO, "Server          : %s:%d" EOL, r->options->server, r->options->port );
     genericsReport( V_INFO, "Delete Material : %s" EOL, r->options->deleteMaterial ? r->options->deleteMaterial : "None" );
     genericsReport( V_INFO, "Elf File        : %s (%s Names)" EOL, r->options->elffile, r->options->truncateDeleteMaterial ? "Truncate" : "Don't Truncate" );
-    genericsReport( V_INFO, "Objdump options : %s" EOL, r->options->odoptions ? r->options->odoptions : "None" );
     genericsReport( V_INFO, "Protocol        : %s" EOL, TRACEDecodeGetProtocolName( r->options->tProtocol ) );
     genericsReport( V_INFO, "Orbflow Tag     : %d" EOL, r->options->tag );
     genericsReport( V_INFO, "DOT file        : %s" EOL, r->options->dotfile ? r->options->dotfile : "None" );
@@ -965,16 +954,12 @@ int main( int argc, char *argv[] )
         /* We need symbols constantly while running ... lets get them */
         if ( !SymbolSetValid( &_r.s, _r.options->elffile ) )
         {
-            r = SymbolSetCreate( &_r.s, _r.options->elffile, _r.options->deleteMaterial, _r.options->demangle, true, true, _r.options->odoptions );
+            r = SymbolSetCreate( &_r.s, _r.options->elffile, _r.options->deleteMaterial, _r.options->demangle, true );
 
             switch ( r )
             {
                 case SYMBOL_NOELF:
                     genericsExit( -1, "Elf file or symbols in it not found" EOL );
-                    break;
-
-                case SYMBOL_NOOBJDUMP:
-                    genericsExit( -1, "No objdump found" EOL );
                     break;
 
                 case SYMBOL_UNSPECIFIED:

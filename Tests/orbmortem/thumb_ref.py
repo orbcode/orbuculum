@@ -15,6 +15,8 @@ classify(addr, hw1, hw2) returns (size, kind, dest, link) where kind is one of;
   NEXT     : Traced as a branch, but always continues at the following instruction (ISB/WFI/WFE)
   INDIRECT : Branch with destination only known at run time
   SKIP     : UNDEFINED or UNPREDICTABLE in ARMv7-M; flow classification is not meaningful
+
+is_return(hw1, hw2) says if an INDIRECT one is a return from a subroutine.
 """
 
 NONE, DIRECT, NEXT, INDIRECT, SKIP = 'NONE', 'DIRECT', 'NEXT', 'INDIRECT', 'SKIP'
@@ -38,6 +40,28 @@ def classify(addr, hw1, hw2=0):
     if not is32(hw1):
         return (2,) + _classify16(addr, hw1)
     return (4,) + _classify32(addr, hw1, hw2)
+
+
+def is_return(hw1, hw2=0):
+    """
+    Is this a return from a subroutine? That is the PC loaded from LR or from the stack, which is how a
+    compiler ends a function. (An exception return is one of these too; only the value loaded tells them apart.)
+    """
+    if not is32(hw1):
+        rm = (hw1 >> 3) & 0xF
+        rdn = ((hw1 >> 4) & 8) | (hw1 & 7)
+        if (hw1 & 0xFF87) == 0x4700:             # BX Rm
+            return rm == 14
+        if (hw1 & 0xFF00) == 0x4600:             # MOV Rd, Rm
+            return rdn == 15 and rm == 14
+        return (hw1 & 0xFF00) == 0xBD00          # POP including PC
+
+    rn = hw1 & 0xF
+    if (hw1 & 0xFFD0) == 0xE890:                 # LDMIA, which is POP when it is from SP with writeback
+        return rn == 13 and bool(hw2 & 0x8000)
+    if (hw1 & 0xFFF0) == 0xF850:                 # LDR pc, [sp], #imm
+        return rn == 13 and (hw2 >> 12) == 15 and bool(hw2 & 0x0800) and ((hw2 >> 8) & 7) == 3
+    return False
 
 
 def _classify16(addr, hw):

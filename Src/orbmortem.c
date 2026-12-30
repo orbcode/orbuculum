@@ -7,6 +7,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 #include <inttypes.h>
 #include <fcntl.h>
 #include <ctype.h>
@@ -1483,6 +1484,30 @@ static void _traceCB( void *d )
 }
 
 // ====================================================================================================
+static struct symbol *_acquireSymbols( struct RunTime *r )
+
+/* Collect everything that is needed from the elf file, presented as the options say it is to be */
+
+{
+    const struct symbolOptions so =
+    {
+        .loadmem = true,
+        .loadsource = true,
+        .demangle = r->options->demangle,
+        .deleteMaterial = r->options->deleteMaterial
+    };
+
+    struct symbol *s = symbolAcquireWith( r->options->elffile, &so );
+
+    if ( s )
+    {
+        s->wfxIsBranch = r->options->wfxIsBranch;
+    }
+
+    return s;
+}
+
+// ====================================================================================================
 static bool _dumpBuffer( struct RunTime *r )
 
 /* Dump received data buffer into text buffer */
@@ -1494,13 +1519,12 @@ static bool _dumpBuffer( struct RunTime *r )
     {
         symbolDelete( r->s );
 
-        if ( !( r->s = symbolAcquire( r->options->elffile, true, true ) ) )
+        if ( !( r->s = _acquireSymbols( r ) ) )
         {
             genericsReport( V_ERROR, "Elf file or symbols in it not found" EOL );
             return false;
         }
 
-        r->s->wfxIsBranch = r->options->wfxIsBranch;
         genericsReport( V_DEBUG, "Loaded %s" EOL, r->options->elffile );
     }
 
@@ -1847,7 +1871,7 @@ int main( int argc, char *argv[] )
     }
 
     /* Check we've got _some_ symbols to start from */
-    _r.s = symbolAcquire( _r.options->elffile, true, true );
+    _r.s = _acquireSymbols( &_r );
 
     if ( !_r.s )
     {
@@ -1855,7 +1879,6 @@ int main( int argc, char *argv[] )
         return -1;
     }
 
-    _r.s->wfxIsBranch = _r.options->wfxIsBranch;
     genericsReport( V_DEBUG, "Loaded %s" EOL, _r.options->elffile );
 
     /* This ensures the atexit gets called */
