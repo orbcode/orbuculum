@@ -63,7 +63,7 @@ jobs:
           sudo apt install libusb-1.0-0 libzmq5 libsdl2-2.0-0 libdw1 libelf1 libcapstone5
           ```
 
-          **macOS (`orbuculum-osx.tar.gz`)** - built on macOS 15 (Apple Silicon). Install:
+          **macOS (`orbuculum-osx.tar.gz`)** - built on macOS 26 (Apple Silicon). Install:
           ```
           brew install libusb zmq sdl2 libelf
           ```
